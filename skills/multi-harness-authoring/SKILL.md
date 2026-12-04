@@ -7,7 +7,7 @@ description: >
 
 # Multi-Harness Authoring (`multi-harness-authoring`)
 
-Canonical guide for creating, scoping, validating, and retiring **skills** and **subagents** across Antigravity, Claude Code, Codex, Gemini CLI, and Grok. Full harness matrix: [references/frontmatter-matrix.md](references/frontmatter-matrix.md).
+Canonical guide for creating, scoping, validating, and retiring **skills** and **subagents** across Antigravity, Claude Code, Codex, and Grok. Full harness matrix: [references/frontmatter-matrix.md](references/frontmatter-matrix.md).
 
 ## 1. Choose Scope: Global vs. Repository
 

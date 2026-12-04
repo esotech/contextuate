@@ -9,7 +9,6 @@ Reference matrix for [`SKILL.md`](../SKILL.md). `contextuate link-agents` reads 
 | **Antigravity** | `AGENTS.md` (native) | `.agents/skills/<id>/SKILL.md` (native) | `.agents/agents/<id>.md` (native) + optional AGY 2.0 `agent.json` | Validates frontmatter; optional `--agy-json` emits AGY 2.0 `toolNames` |
 | **Claude Code** | `AGENTS.md` (CLI fallback) or `CLAUDE.md` (`@AGENTS.md` for Projects) | `.claude/skills/<id>` (symlink / Win32 junction) | `.claude/agents/<id>.md` (symlink / Win32 copy) | Symlinks/copies + optional `--claude-shim` |
 | **Codex** | `AGENTS.md` (native) | `.agents/skills/<id>/SKILL.md` (native) | `.codex/agents/<id>.toml` + `.codex/config.toml` | Generates TOML roles with `sandbox_mode` |
-| **Gemini CLI** | `AGENTS.md` (via `context.fileName`) | `.agents/skills/<id>/SKILL.md` | `.gemini/agents/<id>.md` | Generates thin local wrappers |
 | **Grok** | `AGENTS.md` (native) | `.grok/skills/<id>` (symlink / Win32 junction) | `.grok/agents/<id>.md` (symlink / Win32 copy) | Symlinks/copies |
 
 ## 2. Frontmatter Field Compatibility

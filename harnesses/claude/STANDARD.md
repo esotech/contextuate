@@ -13,7 +13,7 @@ Claude Code CLI natively falls back to `AGENTS.md` when no `CLAUDE.md` exists. H
   ```markdown
   @AGENTS.md
   ```
-  causes Claude Code CLI, Claude Desktop, and Claude Code Projects to import `AGENTS.md` **exactly once** (zero double-loading), while remaining invisible to Antigravity, Codex, and Gemini CLI.
+  causes Claude Code CLI, Claude Desktop, and Claude Code Projects to import `AGENTS.md` **exactly once** (zero double-loading), while remaining invisible to Antigravity and Codex.
 - **Automated management:** Use `contextuate link-agents --claude-shim` (opt-in) to generate and `--check` this 1-line `CLAUDE.md` deterministically. Repos that do not use Claude Code Projects can omit `CLAUDE.md` completely and rely on native `AGENTS.md` fallback.
 
 ## 2. Subagent Frontmatter & Tool Restrictions
