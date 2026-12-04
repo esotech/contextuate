@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  tag-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check SemVer version and tag status
+        id: meta
+        run: |
+          VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "FAIL: package.json version ($VERSION) is not strict SemVer X.Y.Z"
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${TAG} already exists; skipping release creation."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify test suite, budgets, and public-boundary gate
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          npm test
+          npm run check:budgets
+          npm run debt:sweep
+
+      - name: Pack release tarball and compute SHA-256 digest
+        if: steps.meta.outputs.exists == 'false'
+        id: pack
+        run: |
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          sha256sum "$TARBALL" > SHA256SUMS.txt
+          DIGEST="$(awk '{print $1}' SHA256SUMS.txt)"
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS.txt
+
+      - name: Create and push immutable annotated tag
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${{ steps.meta.outputs.tag }}" -m "Release ${{ steps.meta.outputs.tag }}"
+          git push origin "${{ steps.meta.outputs.tag }}"
+
+      - name: Publish verified GitHub Release with artifact provenance
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            "${{ steps.pack.outputs.tarball }}" \
+            SHA256SUMS.txt \
+            --verify-tag \
+            --title "${{ steps.meta.outputs.tag }}" \
+            --generate-notes
