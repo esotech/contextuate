@@ -14,7 +14,7 @@ Contextuate v3 shifts from static v2 repo scaffolding (`docs/ai/.contextuate/`, 
 
 ## Why v3? (Empirical Findings)
 
-Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude Code, Codex, Gemini CLI) show four failure modes that static templates cannot solve:
+Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude Code, Codex) show four failure modes that static templates cannot solve:
 
 1. **Silent truncation & context bloat:** Root and global instruction files silently truncate past harness caps (e.g., Antigravity's `24,000`-byte per-file hard cap), while oversized skill bodies and verbose frontmatter burn thousands of tokens on every turn.
 2. **Broken cross-harness agent frontmatter:** Declaring Claude-specific `tools:` arrays (`Read`, `Grep`, `Glob`, `Bash`) in `.agents/agents/*.md` breaks Antigravity's subagent tool registry.
@@ -41,7 +41,7 @@ curl -fsSL https://contextuate.md/install.sh | bash
 # Check AGENTS.md, SKILL.md, subagent, and .cache/codebase_index.md budgets
 contextuate check-budgets
 
-# Project canonical .agents/{skills,agents} to Claude, Codex, Gemini CLI, Grok
+# Project canonical .agents/{skills,agents} to Claude, Codex, Grok, and Antigravity
 contextuate link-agents
 contextuate link-agents --check   # CI drift gate
 
@@ -66,9 +66,6 @@ contextuate hooks status
 # Install Antigravity PreInvocation session-guard.py (stale-cache hard stop + inline nudge)
 contextuate hooks install --harness antigravity
 contextuate hooks check --harness antigravity
-
-# Configure Gemini CLI additive context.fileName (AGENTS.md + GEMINI.md)
-contextuate hooks install --harness gemini-cli
 ```
 
 ---
@@ -85,8 +82,7 @@ contextuate/
 ├── harnesses/                       # Segregated per-harness standards, hooks & orchestrators
 │   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.py}, skills/gemini-orchestrator/
 │   ├── claude/                      # STANDARD.md (incl. Projects @AGENTS.md shim), hooks/, skills/claude-orchestrator/
-│   ├── codex/                       # STANDARD.md, skills/codex-orchestrator/
-│   └── gemini-cli/                  # STANDARD.md
+│   └── codex/                       # STANDARD.md, skills/codex-orchestrator/
 ├── skills/
 │   └── multi-harness-authoring/     # Authoring & managing skills + agents across global & repo scopes
 ├── cli/                             # Zero-dependency Node 26 CLI (@esotech/contextuate)

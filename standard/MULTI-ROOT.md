@@ -14,7 +14,7 @@ Multi-repository engineering estates need clear rules for what belongs in **glob
 
 When an IDE or CLI harness opens a **multi-root workspace** (multiple folders in one session), harnesses differ in how they discover root instruction files and `.agents/` catalogs:
 
-- **Pattern A (Single-Repo Focus):** Open the single target spoke repository as the sole workspace root. All harnesses (`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`) resolve `<repo>/AGENTS.md` and `<repo>/.agents/` unambiguously.
+- **Pattern A (Single-Repo Focus):** Open the single target spoke repository as the sole workspace root. All harnesses (`Antigravity`, `Claude Code`, `Codex`) resolve `<repo>/AGENTS.md` and `<repo>/.agents/` unambiguously.
 - **Pattern B (Hub-as-`resources[0]` Multi-Root):** When working across multiple repositories simultaneously, place the **hub (or primary coordinating repo) at index `0`** (`resources[0]` / first workspace folder) and add spoke repos as secondary roots.
   - Harnesses that only scan `resources[0]` for `.agents/skills/` and hooks will reliably find the hub's shared catalog.
   - Keep spoke-specific contracts in each spoke's `AGENTS.md` and `docs/ai/`, and instruct agents in the hub `AGENTS.md` to read `<spoke>/AGENTS.md` before editing files in any secondary root.

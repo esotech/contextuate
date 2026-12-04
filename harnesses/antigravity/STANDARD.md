@@ -20,9 +20,9 @@ Harness-specific limits, tool registry contracts, reload tiers, and lifecycle ho
 - **Tier 1 (Busts prompt cache):** Editing `AGENTS.md`, global rules, skill `SKILL.md` frontmatter, or enabling/disabling MCP servers mid-session.
 - **Tier 2 (New cache prefix):** Switching models mid-thread (never do this on large contexts; follow the Clean Switch Rule in [`standard/PROMPT-CACHING.md`](../../standard/PROMPT-CACHING.md)).
 
-## 4. PreInvocation Lifecycle Hook (`session-guard.py`)
+## 4. Shared Config Root & PreInvocation Hook (`session-guard.py`)
 
-Antigravity supports `~/.gemini/config/hooks.json` with `PreInvocation` hooks that run **before** the model API call:
+Antigravity surfaces (IDE, CLI) share `~/.gemini/config/` for global rules, scripts, and lifecycle hooks (`~/.gemini/config/hooks.json`). `PreInvocation` hooks run **before** the model API call:
 
 - **Zero-billing hard stop:** Returning `{"injectSteps": [{"errorMessage": {"userMessage": "..."}}], "terminationBehavior": "terminate"}` halts a stale-cache or over-ceiling turn before any model tokens are billed.
 - **Zero-token inline UI banner:** Returning `{"injectSteps": [{"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": "..."}}}]}` renders an inline warning to the human without adding a single token to the model prompt or mutating the KV cache.

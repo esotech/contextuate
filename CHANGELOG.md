@@ -2,6 +2,15 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.0.1] - 2026-12-04
+
+### Changed
+- **Refreshed `https://contextuate.md/` front page:** Added a clear **What Contextuate Is & How It Works** 3-step architecture section for first-time visitors, moved v2 migration context to a compact note, and explicitly labeled live vs. planned per-harness hooks.
+- **Clarified Antigravity shared config root:** Documented `~/.gemini/config/` as the shared configuration folder across Antigravity surfaces.
+
+### Removed
+- Removed deprecated standalone `gemini-cli` harness directory (`harnesses/gemini-cli/`) and `gemini-cli` adapter paths from `cli/hooks.mjs`, `cli/link-agents.mjs`, docs, and tests.
+
 ## [3.0.0] - 2026-12-04
 
 Clean-slate v3.0.0 rewrite shifting Contextuate from static v2 repo scaffolding to deterministic lifecycle hooks, automated context-budget checks, prompt-cache optimization, and modular per-harness adapters.

@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
 const AGY_SOURCE_SCRIPT = path.join(PKG_ROOT, 'harnesses', 'antigravity', 'hooks', 'session-guard.py');
 
-const SUPPORTED_HARNESSES = ['antigravity', 'claude', 'codex', 'gemini-cli'];
+const SUPPORTED_HARNESSES = ['antigravity', 'claude', 'codex'];
 
 function readJsonSafe(filePath, fallback = {}) {
   if (!fs.existsSync(filePath)) return fallback;
@@ -30,9 +30,6 @@ export function detectHarnesses(homeDir = os.homedir()) {
   }
   if (fs.existsSync(path.join(homeDir, '.codex'))) {
     detected.push('codex');
-  }
-  if (fs.existsSync(path.join(homeDir, '.gemini', 'settings.json'))) {
-    detected.push('gemini-cli');
   }
   return detected;
 }
@@ -133,50 +130,6 @@ function handleAntigravity(action, homeDir) {
   throw new Error(`Unknown action "${action}"`);
 }
 
-function handleGeminiCli(action, homeDir) {
-  const settingsPath = path.join(homeDir, '.gemini', 'settings.json');
-  if (action === 'install') {
-    const cfg = readJsonSafe(settingsPath, {});
-    if (!cfg.context || typeof cfg.context !== 'object') cfg.context = {};
-    const cur = Array.isArray(cfg.context.fileName)
-      ? cfg.context.fileName
-      : typeof cfg.context.fileName === 'string'
-        ? [cfg.context.fileName]
-        : ['GEMINI.md'];
-    if (!cur.includes('AGENTS.md')) {
-      cfg.context.fileName = ['AGENTS.md', ...cur];
-    }
-    writeJsonPretty(settingsPath, cfg);
-    return {
-      harness: 'gemini-cli',
-      ok: true,
-      message: `gemini-cli: ensured context.fileName includes AGENTS.md in ${settingsPath}`,
-    };
-  }
-  if (action === 'check' || action === 'status') {
-    let hasAgents = false;
-    if (fs.existsSync(settingsPath)) {
-      try {
-        const cfg = readJsonSafe(settingsPath, {});
-        const fn = cfg?.context?.fileName;
-        hasAgents = Array.isArray(fn) ? fn.includes('AGENTS.md') : fn === 'AGENTS.md';
-      } catch {}
-    }
-    return {
-      harness: 'gemini-cli',
-      ok: hasAgents,
-      message: hasAgents
-        ? `gemini-cli: context.fileName includes AGENTS.md (${settingsPath})`
-        : `gemini-cli: context.fileName missing AGENTS.md (${settingsPath})`,
-    };
-  }
-  return {
-    harness: 'gemini-cli',
-    ok: true,
-    message: `gemini-cli: no removable runtime hook scripts (settings.json preserved)`,
-  };
-}
-
 function handleInformationalHarness(harness, action, homeDir) {
   const target =
     harness === 'claude'
@@ -224,8 +177,6 @@ export function runHooks(action = 'status', options = {}) {
     let res;
     if (h === 'antigravity') {
       res = handleAntigravity(action, homeDir);
-    } else if (h === 'gemini-cli') {
-      res = handleGeminiCli(action, homeDir);
     } else {
       res = handleInformationalHarness(h, action, homeDir);
     }
@@ -265,7 +216,7 @@ export function printHooksHelp() {
 Install, verify, or uninstall per-harness Contextuate v3 lifecycle hooks.
 
 Options:
-  --harness <name>   Target harness: antigravity, claude, codex, gemini-cli, or detect
+  --harness <name>   Target harness: antigravity, claude, codex, or detect
   --home <dir>       Override home directory (useful for testing)
   -h, --help         Show this help`);
 }
