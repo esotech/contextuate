@@ -1,0 +1,50 @@
+name: Guard Main
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-release-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Verify release branch, SemVer package.json, and unused immutable tag
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          node - <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+
+          const headRef = process.env.HEAD_REF || '';
+          const m = headRef.match(/^(?:release|hotfix-release)\/(\d+\.\d+\.\d+)$/);
+          if (!m) {
+            console.error(`FAIL: PRs into main must come from release/<X.Y.Z> or hotfix-release/<X.Y.Z> (got "${headRef}").`);
+            process.exit(1);
+          }
+
+          const branchVersion = m[1];
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          if (pkg.version !== branchVersion) {
+            console.error(`FAIL: package.json version (${pkg.version}) does not match branch version (${branchVersion}).`);
+            process.exit(1);
+          }
+
+          const tag = `v${branchVersion}`;
+          const existing = execFileSync('git', ['tag', '-l', tag], { encoding: 'utf8' }).trim();
+          if (existing === tag) {
+            console.error(`FAIL: immutable tag ${tag} already exists. Do not pre-push tags or reuse published versions.`);
+            process.exit(1);
+          }
+
+          console.log(`OK: ${headRef} matches package.json (${pkg.version}) and tag ${tag} is unused.`);
+          EOF

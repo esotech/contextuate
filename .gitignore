@@ -14,41 +14,16 @@ Desktop.ini
 *.swo
 *~
 
-# Logs
+# Logs & runtime caches
 *.log
 npm-debug.log*
+__pycache__/
+*.pyc
+.cache/
 
 # Dependencies
 node_modules/
-vendor/
 
 # Environment
 *.env
 .env.*
-
-# Contextuate - Installed Framework Files (regenerated on init/build)
-docs/ai/.contextuate/
-docs/ai/agents/
-docs/ai/commands/
-docs/ai/skills/
-docs/ai/standards/
-docs/ai/tasks/
-docs/ai/sessions/
-docs/ai/hooks/
-
-# Contextuate - Platform Jump Files (regenerated on init)
-CLAUDE.md
-AGENTS.md
-GEMINI.md
-.claude/
-.clinerules/
-.cursor/rules/
-.gemini/rules.md
-.windsurf/
-.github/copilot-instructions.md
-
-# Contextuate - local init fixture
-contextuate-test/
-
-# Playwright MCP
-.playwright-mcp/

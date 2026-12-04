@@ -1,56 +1,48 @@
 #!/usr/bin/env bash
 #
-# Contextuate Global Installer
-# Installs @esotech/contextuate globally via npm
+# Contextuate v3 Global Installer
+# Installs @esotech/contextuate globally via npm (requires Node.js >= 26)
 #
 # Usage:
 #   curl -fsSL https://contextuate.md/install.sh | bash
 #
 
-set -e
+set -euo pipefail
 
-# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-echo -e "${BLUE}Contextuate Global Installer${NC}"
-echo -e "${BLUE}Powered by Esotech${NC}"
-echo "============================"
+echo -e "${BLUE}Contextuate v3 Installer${NC}"
+echo "========================"
 
-# Check for Node.js
-if ! command -v node &> /dev/null; then
-    echo -e "${RED}[ERROR] Node.js is not installed.${NC}"
-    echo "Please install Node.js (v18+) from https://nodejs.org/"
+if ! command -v node >/dev/null 2>&1; then
+    echo -e "${RED}[ERROR] Node.js is not installed. Please install Node.js >= 26 LTS.${NC}"
     exit 1
 fi
 
-# Check for npm
-if ! command -v npm &> /dev/null; then
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "${NODE_MAJOR}" -lt 26 ]; then
+    echo -e "${RED}[ERROR] Node.js >= 26 LTS is required (found v$(node -v)).${NC}"
+    exit 1
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
     echo -e "${RED}[ERROR] npm is not installed.${NC}"
     exit 1
 fi
 
 echo -e "${BLUE}[INFO] Installing @esotech/contextuate globally...${NC}"
-
-# Attempt install
-if npm install -g @esotech/contextuate; then
-    echo -e "${GREEN}[OK] Successfully installed contextuate!${NC}"
-else
-    echo -e "${RED}[ERROR] Installation failed.${NC}"
-    echo -e "${BLUE}[INFO] You might need permission. Try running with sudo:${NC}"
-    echo "  curl -fsSL https://contextuate.md/install.sh | sudo bash"
-    exit 1
-fi
+npm install -g @esotech/contextuate
 
 echo ""
-echo -e "${GREEN}Getting Started:${NC}"
-echo "  1. Go to your project directory"
-echo "  2. Run: contextuate init"
+echo -e "${GREEN}[OK] Installed contextuate v$(contextuate --version)${NC}"
+echo ""
+echo "Next steps:"
+echo "  contextuate check-budgets                      # enforce AGENTS.md & SKILL.md budgets"
+echo "  contextuate link-agents                        # project .agents/ to all harnesses"
+echo "  contextuate hooks install --harness antigravity # install PreInvocation session-guard"
+echo "  contextuate index-repo --install-hook          # generate .cache/codebase_index.md"
 echo ""
 echo "Documentation: https://contextuate.md"
-echo ""
-echo -e "${BLUE}Powered by Esotech.${NC}"
-echo -e "${BLUE}Created by Alexander Conroy (@geilt)${NC}"
-echo ""
