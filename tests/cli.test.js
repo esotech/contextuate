@@ -252,12 +252,6 @@ test('hooks installs, checks, and uninstalls per-harness configs without clobber
     const after = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
     assert.equal(after.hooks.PreInvocation.length, 1);
     assert.equal(after.hooks.PreInvocation[0].command, 'echo custom');
-
-    // Gemini CLI additive context.fileName
-    const gInst = runHooks('install', { harness: 'gemini-cli', homeDir: fakeHome, quiet: true });
-    assert.equal(gInst.ok, true);
-    const gChk = runHooks('check', { harness: 'gemini-cli', homeDir: fakeHome, quiet: true });
-    assert.equal(gChk.ok, true);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

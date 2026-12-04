@@ -441,6 +441,81 @@ section h2 {
     font-size: 0.95rem;
 }
 
+/* How It Works — 3-Step Flow */
+.steps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.25rem;
+    margin-bottom: 1.75rem;
+}
+
+.step-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+}
+
+.step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(28, 140, 224, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    color: var(--accent-bright);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 700;
+    margin-bottom: 0.9rem;
+}
+
+.step-card h3 {
+    font-size: 1.08rem;
+    font-weight: 700;
+    margin-bottom: 0.45rem;
+}
+
+.step-card p {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+}
+
+.status-pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    vertical-align: middle;
+    margin-left: 0.5rem;
+}
+
+.status-live {
+    background: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: var(--green);
+}
+
+.status-planned {
+    background: rgba(251, 191, 36, 0.1);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: var(--amber);
+}
+
+.callout-note {
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    padding: 0.9rem 1.15rem;
+    font-size: 0.88rem;
+    color: var(--text-muted);
+}
+
 /* Cache Curve + Terminal Split */
 .split {
     display: grid;
@@ -776,6 +851,7 @@ footer {
     .metrics-strip {
         grid-template-columns: repeat(2, 1fr);
     }
+    .steps-grid,
     .bento,
     .split,
     .harness-panel.active {

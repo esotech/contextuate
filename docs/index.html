@@ -6,13 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Contextuate v3 — Deterministic Guardrails for AI Coding Assistants</title>
     <meta name="description"
-        content="Deterministic lifecycle hooks, hard context-budget checks, prompt-cache optimization, and modular per-harness adapters for Antigravity, Claude Code, Codex, and Gemini CLI.">
+        content="An open standard, zero-dependency Node 26 CLI, and pre-call lifecycle hooks that keep AI coding assistants fast, bounded, and cache-efficient across Antigravity, Claude Code, and Codex.">
 
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://contextuate.md/">
     <meta property="og:title" content="Contextuate v3 — Deterministic Guardrails for AI Coding Assistants">
     <meta property="og:description"
-        content="Zero-dependency Node 26 CLI, pre-call prompt-cache hooks, and per-harness adapters for Antigravity, Claude Code, Codex, and Gemini CLI.">
+        content="Zero-dependency Node 26 CLI, hard context budgets, single .agents/ canon, and pre-call prompt-cache guards for Antigravity, Claude Code, and Codex.">
     <meta property="og:image" content="https://contextuate.md/assets/logo.png">
 
     <meta name="twitter:card" content="summary_large_image">
@@ -35,7 +35,8 @@
                 <span>Contextuate</span>
             </a>
             <div class="nav-links">
-                <a href="#pillars">Why v3</a>
+                <a href="#how-it-works">How It Works</a>
+                <a href="#capabilities">Capabilities</a>
                 <a href="#cache">Cache Curve</a>
                 <a href="#harnesses">Harnesses</a>
                 <a href="#budgets">Budgets</a>
@@ -50,16 +51,17 @@
             <img src="assets/logo.png" alt="Contextuate Logo" class="hero-logo">
             <div class="pill">
                 <span class="pill-dot"></span>
-                <span id="version-tag">v3.0.0</span>
+                <span id="version-tag">v3.0.1</span>
                 <span>· Zero Runtime Deps · Node 26 LTS</span>
             </div>
             <h1>Deterministic Guardrails for AI Coding Assistants</h1>
             <p class="hero-sub">
-                Stop silent instruction truncation, broken cross-harness frontmatter, and uncached 300k-token billing spikes.
-                Contextuate v3 pairs <code>&lt; 1s</code> CLI checks with pre-call lifecycle hooks — modularized per harness.
+                Contextuate is an open standard, zero-dependency CLI, and pre-call hook suite that stops silent
+                instruction truncation, broken cross-harness agent frontmatter, and uncached 300k-token billing spikes.
             </p>
             <div class="hero-actions">
-                <a href="#quickstart" class="btn btn-primary">3-Minute Quick Start</a>
+                <a href="#how-it-works" class="btn btn-primary">How It Works</a>
+                <a href="#quickstart" class="btn btn-secondary">3-Minute Quick Start</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" class="btn btn-secondary" target="_blank" rel="noopener">Read the Standard</a>
             </div>
 
@@ -88,8 +90,8 @@
                     <div class="metric-label">Pre-call hook transcript tail-read</div>
                 </div>
                 <div class="metric">
-                    <div class="metric-value">4 harnesses</div>
-                    <div class="metric-label">Antigravity, Claude, Codex, Gemini CLI</div>
+                    <div class="metric-value">3 harnesses</div>
+                    <div class="metric-label">Antigravity, Claude Code, Codex</div>
                 </div>
                 <div class="metric">
                     <div class="metric-value">1 canon</div>
@@ -100,13 +102,73 @@
     </header>
 
     <main>
-        <section id="pillars">
+        <section id="how-it-works">
             <div class="container">
-                <div class="section-eyebrow">The v3 Shift</div>
-                <h2>From Static Templates to Runtime Enforcement</h2>
+                <div class="section-eyebrow">What Contextuate Is &amp; How It Works</div>
+                <h2>Three Layers That Keep Agents Fast, Accurate, and Cheap</h2>
                 <p class="section-lead">
-                    Contextuate v2 scaffolded static folders and generic personas. Contextuate v3 replaces prose-only
-                    conventions and heavy daemons with fast, deterministic checks and active lifecycle guards.
+                    AI coding assistants fail in predictable ways: bloated instruction files silently truncate,
+                    skills and subagents drift across tools, and idle threads quietly re-bill 250k+ tokens uncached.
+                    Contextuate solves all three with a clean repository layout and fast automated gates.
+                </p>
+
+                <div class="steps-grid">
+                    <div class="step-card">
+                        <div class="step-num">1</div>
+                        <h3>Tiered Repository Context</h3>
+                        <p>
+                            Keep one slim <code>AGENTS.md</code> (&le; 6 KB) at the repo root that links to dense
+                            machine contracts in <code>docs/ai/</code> (loaded on demand) and an auto-generated
+                            <code>.cache/codebase_index.md</code> (&le; 8 KB). Human ADRs and runbooks stay in <code>docs/</code>.
+                        </p>
+                    </div>
+
+                    <div class="step-card">
+                        <div class="step-num">2</div>
+                        <h3>Single <code>.agents/</code> Canon</h3>
+                        <p>
+                            Author skills (<code>.agents/skills/</code>) and subagents (<code>.agents/agents/</code>)
+                            once with harness-neutral frontmatter. Run <code>contextuate link-agents</code> to project
+                            them cleanly into Claude, Codex, Grok, and Antigravity without drift.
+                        </p>
+                    </div>
+
+                    <div class="step-card">
+                        <div class="step-num">3</div>
+                        <h3>Deterministic CI &amp; Pre-Call Gates</h3>
+                        <p>
+                            Enforce file sizes, skill-name collisions, and unlinked code workarounds in <code>&lt; 1s</code>
+                            via CI (<code>check-budgets</code>, <code>debt-sweep</code>), and block stale-cache turns
+                            before tokens are billed via runtime hooks (<code>session-guard.py</code>).
+                        </p>
+                    </div>
+                </div>
+
+                <pre><code>your-repo/
+├── AGENTS.md                        # Sole canonical root router (&lt;= 6 KB)
+├── .agents/                         # Canonical skills (&lt;= 3.5 KB) &amp; subagents (&lt;= 2.5 KB)
+│   ├── skills/&lt;id&gt;/SKILL.md
+│   └── agents/&lt;id&gt;.md               # No Claude-specific tools: frontmatter
+├── docs/                            # Human narratives, ADRs, runbooks
+├── docs/ai/                         # Dense machine contracts (zero duplication)
+├── .ignore                          # !.cache/ so search tools see the local index
+└── .cache/codebase_index.md         # Auto-generated (&lt;= 8 KB, gitignored) via post-checkout hook</code></pre>
+
+                <div class="callout-note">
+                    <strong>Upgrading from Contextuate v2?</strong> v3 retires legacy <code>docs/ai/.contextuate/</code>
+                    scaffolds, generic personas, and the monitor daemon in favor of this lean zero-dependency architecture.
+                    v2.1.2 remains archived on <a href="https://github.com/esotech/contextuate/tree/legacy/v2" target="_blank" rel="noopener"><code>legacy/v2</code></a>.
+                </div>
+            </div>
+        </section>
+
+        <section id="capabilities">
+            <div class="container">
+                <div class="section-eyebrow">Core Capabilities</div>
+                <h2>Every Rule Backed by a Deterministic Check</h2>
+                <p class="section-lead">
+                    Prose standards rot within weeks. Every convention in <code>standard/CORE.md</code> ships with a
+                    fast, zero-dependency command or lifecycle hook.
                 </p>
 
                 <div class="bento">
@@ -134,11 +196,12 @@
 
                     <div class="card">
                         <span class="card-badge">link-agents</span>
-                        <h3>One <code>.agents/</code> Canon for Every Harness</h3>
+                        <h3>Cross-Harness Projection &amp; Drift Gate</h3>
                         <p>
-                            Author skills and subagents once in <code>.agents/</code> and project cleanly into Claude,
-                            Codex (<code>sandbox_mode</code>), Gemini CLI, Grok, and Antigravity 2.0 JSON. Hard-fails on
-                            broken Claude-specific <code>tools:</code> frontmatter and supports Win32 junctions/copies.
+                            Projects <code>.agents/</code> into Claude (<code>.claude/</code> + optional 1-line
+                            <code>CLAUDE.md</code> Projects shim), Codex (<code>.codex/config.toml</code> with
+                            <code>sandbox_mode</code>), Grok, and optional Antigravity 2.0 JSON. Hard-fails on broken
+                            <code>tools:</code> frontmatter and supports Win32 junctions/copies.
                         </p>
                     </div>
 
@@ -146,7 +209,7 @@
                         <span class="card-badge">index-repo · debt-sweep</span>
                         <h3><code>&lt; 1s</code> Codebase Index &amp; No Silent Workarounds</h3>
                         <p>
-                            Auto-generates a bounded <code>.cache/codebase_index.md</code> (&le; 8 KB) via git
+                            Auto-generates <code>.cache/codebase_index.md</code> (&le; 8 KB) via worktree-aware git
                             <code>post-checkout</code> hooks and scans diffs in under a second for unlinked
                             <code>TODO</code>/<code>HACK</code> comments, <code>&ge; 8</code>-case switches,
                             <code>&ge; 50 KB</code> mega-files, and duplicate top-level symbols.
@@ -190,7 +253,8 @@
                         </div>
 
                         <p style="font-size:0.83rem; color:var(--text-dim); margin-top:1.5rem;">
-                            Full rules — including static prefix hygiene, reload tiers, and the Clean Switch Rule — live in
+                            Default hard-stop thresholds: <code>idle &ge; 60m @ &ge; 150k</code>, <code>idle &ge; 120m @ &ge; 80k</code>,
+                            nudge at <code>180k</code>, ceiling at <code>250k</code> (+100k cooldown). Full guide in
                             <a href="https://github.com/esotech/contextuate/blob/main/standard/PROMPT-CACHING.md" target="_blank" rel="noopener">standard/PROMPT-CACHING.md</a>.
                         </p>
                     </div>
@@ -223,24 +287,23 @@
                 <div class="section-eyebrow">Modular Per-Harness Packs</div>
                 <h2>Install Only What Each Harness Supports</h2>
                 <p class="section-lead">
-                    Every coding assistant exposes different hook schemas and config files. Contextuate v3 segregates
-                    standards, hooks, and orchestrator skills per harness so you never ship one monolithic bundle.
+                    Every coding assistant exposes different hook schemas and config paths. Contextuate v3 segregates
+                    standards, hooks, and orchestrator skills per harness so you install only what is present on your machine.
                 </p>
 
                 <div class="harness-tabs" role="tablist">
                     <button class="harness-tab active" data-harness="antigravity" type="button">Antigravity 2.0</button>
                     <button class="harness-tab" data-harness="claude" type="button">Claude Code</button>
                     <button class="harness-tab" data-harness="codex" type="button">Codex CLI</button>
-                    <button class="harness-tab" data-harness="gemini-cli" type="button">Gemini CLI</button>
                 </div>
 
                 <div class="harness-panel active" data-panel="antigravity">
                     <div>
-                        <h3>Antigravity (2.0+)</h3>
-                        <p>Native <code>AGENTS.md</code> and <code>.agents/</code> discovery paired with <code>PreInvocation</code> lifecycle hooks in <code>~/.gemini/config/hooks.json</code>.</p>
+                        <h3>Antigravity (2.0+) <span class="status-pill status-live">PreInvocation Hook: Live</span></h3>
+                        <p>Native <code>AGENTS.md</code> and <code>.agents/</code> discovery with shared <code>~/.gemini/config/</code> hooks across Antigravity surfaces (IDE &amp; CLI).</p>
                         <ul class="check-list">
                             <li>Enforces 24,000-byte per-file truncation cap &amp; 20k aggregate token budgets</li>
-                            <li>Pre-call <code>session-guard.py</code> with zero-token <code>metadata.user_markdown</code> banners</li>
+                            <li>Pre-call <code>session-guard.py</code> in <code>~/.gemini/config/hooks.json</code> with zero-token <code>metadata.user_markdown</code> banners</li>
                             <li>Optional <code>--agy-json</code> emits canonical AGY 2.0 <code>toolNames</code></li>
                             <li>Includes vendor-neutral <code>gemini-orchestrator</code> skill (&le; 3.5 KB)</li>
                         </ul>
@@ -255,13 +318,13 @@ contextuate link-agents --agy-json</code><button class="copy-btn" type="button" 
 
                 <div class="harness-panel" data-panel="claude">
                     <div>
-                        <h3>Claude Code (CLI, Desktop &amp; Projects)</h3>
+                        <h3>Claude Code (CLI, Desktop &amp; Projects) <span class="status-pill status-planned">Hook Adapter: Spec / Planned</span></h3>
                         <p>Native <code>AGENTS.md</code> fallback in Claude Code CLI, plus an opt-in 1-line <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) bridge for Claude Code Projects with zero double-loading.</p>
                         <ul class="check-list">
                             <li><code>CLAUDE.md</code> takes precedence in CLI, so <code>@AGENTS.md</code> loads exactly once</li>
                             <li>Links <code>.agents/</code> into <code>.claude/skills/</code> and <code>.claude/agents/</code></li>
                             <li>Uses <code>disallowedTools: [Edit, Write]</code> instead of breaking <code>tools:</code></li>
-                            <li>Includes <code>claude-orchestrator</code> skill &amp; 5m/1h prompt-cache guidance</li>
+                            <li>Documents <code>UserPromptSubmit</code> hook contract &amp; includes <code>claude-orchestrator</code> skill</li>
                         </ul>
                         <a href="https://github.com/esotech/contextuate/blob/main/harnesses/claude/STANDARD.md" target="_blank" rel="noopener">Read harnesses/claude/STANDARD.md &rarr;</a>
                     </div>
@@ -289,23 +352,6 @@ contextuate link-agents --harness claude --claude-shim</code><button class="copy
                     <div>
                         <pre><code>contextuate link-agents --harness codex
 contextuate link-agents --harness codex --check</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
-                    </div>
-                </div>
-
-                <div class="harness-panel" data-panel="gemini-cli">
-                    <div>
-                        <h3>Standalone Gemini CLI</h3>
-                        <p>Additive <code>context.fileName</code> configuration in <code>~/.gemini/settings.json</code> so repositories stay on <code>AGENTS.md</code> without <code>GEMINI.md</code> symlinks.</p>
-                        <ul class="check-list">
-                            <li>Adds <code>"AGENTS.md"</code> to <code>context.fileName</code> while preserving existing <code>GEMINI.md</code></li>
-                            <li>Generates thin local wrappers in <code>.gemini/agents/*.md</code></li>
-                            <li>Auto-prunes orphaned wrappers when canonical agents are retired</li>
-                        </ul>
-                        <a href="https://github.com/esotech/contextuate/blob/main/harnesses/gemini-cli/STANDARD.md" target="_blank" rel="noopener">Read harnesses/gemini-cli/STANDARD.md &rarr;</a>
-                    </div>
-                    <div>
-                        <pre><code>contextuate hooks install --harness gemini-cli
-contextuate link-agents --harness gemini-cli</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
                     </div>
                 </div>
             </div>
@@ -401,7 +447,7 @@ contextuate index-repo --ensure-ignore --install-hook
 # 4. Run &lt; 1s deterministic debt sweep on your diff
 contextuate debt-sweep --diff
 
-# 5. Install per-harness lifecycle hooks (only for harnesses on this machine)
+# 5. Install Antigravity pre-call session-guard hook (shared ~/.gemini/config/)
 contextuate hooks status
 contextuate hooks install --harness antigravity</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
             </div>
