@@ -4,25 +4,23 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Contextuate - Standardized AI Context for Software Projects</title>
+    <title>Contextuate v3 — Deterministic Guardrails for AI Coding Assistants</title>
     <meta name="description"
-        content="Contextuate provides a structured 'brain' for your project that AI coding assistants can understand.">
+        content="Deterministic lifecycle hooks, hard context-budget checks, prompt-cache optimization, and modular per-harness adapters for Antigravity, Claude Code, Codex, and Gemini CLI.">
 
-    <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://contextuate.md/">
-    <meta property="og:title" content="Contextuate">
+    <meta property="og:title" content="Contextuate v3 — Deterministic Guardrails for AI Coding Assistants">
     <meta property="og:description"
-        content="Standardized AI Context for Software Projects. Contextuate provides a structured 'brain' for your project that AI coding assistants can understand.">
+        content="Zero-dependency Node 26 CLI, pre-call prompt-cache hooks, and per-harness adapters for Antigravity, Claude Code, Codex, and Gemini CLI.">
     <meta property="og:image" content="https://contextuate.md/assets/logo.png">
 
-    <!-- Twitter -->
-    <meta property="twitter:card" content="summary_large_image">
-    <meta property="twitter:url" content="https://contextuate.md/">
-    <meta property="twitter:title" content="Contextuate">
-    <meta property="twitter:description"
-        content="Standardized AI Context for Software Projects. Contextuate provides a structured 'brain' for your project that AI coding assistants can understand.">
-    <meta property="twitter:image" content="https://contextuate.md/assets/logo.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:url" content="https://contextuate.md/">
+    <meta name="twitter:title" content="Contextuate v3">
+    <meta name="twitter:description"
+        content="Deterministic lifecycle hooks, context budget checks, and prompt-cache guards for multi-harness AI workflows.">
+    <meta name="twitter:image" content="https://contextuate.md/assets/logo.png">
 
     <link rel="stylesheet" href="styles.css">
     <link rel="icon" type="image/png" href="assets/logo.png">
@@ -30,178 +28,460 @@
 
 <body>
 
-    <header>
-        <div class="container">
-            <div class="logo-container">
-                <img src="assets/logo.png" alt="Contextuate Logo" class="logo">
+    <nav class="topbar">
+        <div class="container topbar-inner">
+            <a href="#" class="brand">
+                <img src="assets/logo.png" alt="Contextuate">
+                <span>Contextuate</span>
+            </a>
+            <div class="nav-links">
+                <a href="#pillars">Why v3</a>
+                <a href="#cache">Cache Curve</a>
+                <a href="#harnesses">Harnesses</a>
+                <a href="#budgets">Budgets</a>
+                <a href="#quickstart">Quick Start</a>
+                <a href="https://github.com/esotech/contextuate" class="nav-cta" target="_blank" rel="noopener">GitHub</a>
             </div>
-            <h1>Contextuate</h1>
-            <p class="tagline">Standardized AI Context for Software Projects <span id="version-tag"
-                    style="font-size: 0.8em; opacity: 0.7; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 2px 6px; vertical-align: middle; margin-left: 8px; display: none;">v...</span>
+        </div>
+    </nav>
+
+    <header class="hero">
+        <div class="container">
+            <img src="assets/logo.png" alt="Contextuate Logo" class="hero-logo">
+            <div class="pill">
+                <span class="pill-dot"></span>
+                <span id="version-tag">v3.0.0</span>
+                <span>· Zero Runtime Deps · Node 26 LTS</span>
+            </div>
+            <h1>Deterministic Guardrails for AI Coding Assistants</h1>
+            <p class="hero-sub">
+                Stop silent instruction truncation, broken cross-harness frontmatter, and uncached 300k-token billing spikes.
+                Contextuate v3 pairs <code>&lt; 1s</code> CLI checks with pre-call lifecycle hooks — modularized per harness.
             </p>
-            <div style="margin-top: 2rem;">
-                <a href="#quick-start" class="btn">Get Started</a>
-                <a href="converter.html" class="btn"
-                    style="background: rgba(255,255,255,0.1); margin-left: 1rem;">Markdown Tools</a>
-                <a href="https://github.com/esotech/contextuate" class="btn"
-                    style="background: rgba(255,255,255,0.1); margin-left: 1rem;">View on GitHub</a>
+            <div class="hero-actions">
+                <a href="#quickstart" class="btn btn-primary">3-Minute Quick Start</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/standard" class="btn btn-secondary" target="_blank" rel="noopener">Read the Standard</a>
             </div>
 
-            <div style="margin-top: 2rem; max-width: 600px; margin-left: auto; margin-right: auto;">
-                <p style="margin-bottom: 0.5rem; font-size: 0.9rem; color: var(--text-secondary);">Install via CURL</p>
-                <pre
-                    style="margin-bottom: 0; background: rgba(0,0,0,0.3); border-color: var(--accent-blue);"><code>curl -fsSL https://contextuate.md/install.sh | sh</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+            <div class="install-box">
+                <div class="install-tabs">
+                    <div class="install-tab-group" role="tablist">
+                        <button class="tab-btn active" data-install="npm" type="button">npm</button>
+                        <button class="tab-btn" data-install="curl" type="button">curl</button>
+                        <button class="tab-btn" data-install="npx" type="button">npx</button>
+                    </div>
+                    <span class="install-meta">MIT · macOS / Linux / Windows</span>
+                </div>
+                <div class="install-cmd-row">
+                    <code id="install-cmd"><span class="install-prompt">$</span>npm install -g @esotech/contextuate</code>
+                    <button class="copy-btn" type="button" onclick="copyInstall(this)">Copy</button>
+                </div>
+            </div>
+
+            <div class="metrics-strip">
+                <div class="metric">
+                    <div class="metric-value">0 deps</div>
+                    <div class="metric-label">Pure Node 26 LTS &amp; Python stdlib</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value">&lt; 15 ms</div>
+                    <div class="metric-label">Pre-call hook transcript tail-read</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value">4 harnesses</div>
+                    <div class="metric-label">Antigravity, Claude, Codex, Gemini CLI</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value">1 canon</div>
+                    <div class="metric-label"><code>AGENTS.md</code> + <code>.agents/</code></div>
+                </div>
             </div>
         </div>
     </header>
 
-    <main class="container">
+    <main>
+        <section id="pillars">
+            <div class="container">
+                <div class="section-eyebrow">The v3 Shift</div>
+                <h2>From Static Templates to Runtime Enforcement</h2>
+                <p class="section-lead">
+                    Contextuate v2 scaffolded static folders and generic personas. Contextuate v3 replaces prose-only
+                    conventions and heavy daemons with fast, deterministic checks and active lifecycle guards.
+                </p>
 
-        <section id="about">
-            <h2>What is Contextuate?</h2>
-            <p>Contextuate provides a structured "brain" for your project that AI coding assistants (like Claude,
-                Copilot, Cursor) can understand. It standardizes how AI agents receive context, follow coding standards,
-                and execute tasks.</p>
+                <div class="bento">
+                    <div class="card">
+                        <span class="card-badge">Pre-Call Hook</span>
+                        <h3>Prompt-Cache &amp; Context-Ceiling Guard</h3>
+                        <p>
+                            <code>session-guard.py</code> reads only the tail of the active transcript before the API
+                            call runs. It halts stale or over-ceiling threads with zero billing, emits zero-token inline
+                            UI nudges at 180k, and honors 1-shot resend or <code>!force</code> overrides with a full
+                            <code>+100k</code> cooldown.
+                        </p>
+                    </div>
 
-            <div class="grid">
-                <div class="card">
-                    <h3>Discovery</h3>
-                    <p>The AI reads <code>docs/ai/.contextuate/contextuate.md</code> first. This file bootstraps the
-                        framework and links to project context.</p>
-                </div>
-                <div class="card">
-                    <h3>Specialization</h3>
-                    <p>If acting as a specific agent, it reads <code>docs/ai/agents/</code> to load specific
-                        capabilities and rules.</p>
-                </div>
-                <div class="card">
-                    <h3>Execution</h3>
-                    <p>The AI follows the linked standards in <code>docs/ai/standards/</code> and uses
-                        <code>docs/ai/quickrefs/</code> for technical lookups.
-                    </p>
+                    <div class="card">
+                        <span class="card-badge">check-budgets</span>
+                        <h3>Hard Size &amp; Collision Enforcement</h3>
+                        <p>
+                            Prevents silent truncation at harness caps (like Antigravity's 24,000-byte per-file limit).
+                            Enforces repo <code>AGENTS.md &le; 6 KB</code>, <code>SKILL.md &le; 3.5 KB</code> body and
+                            <code>&le; 240</code> char description, subagents <code>&le; 2.5 KB</code>, and zero global/repo
+                            skill collisions.
+                        </p>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">link-agents</span>
+                        <h3>One <code>.agents/</code> Canon for Every Harness</h3>
+                        <p>
+                            Author skills and subagents once in <code>.agents/</code> and project cleanly into Claude,
+                            Codex (<code>sandbox_mode</code>), Gemini CLI, Grok, and Antigravity 2.0 JSON. Hard-fails on
+                            broken Claude-specific <code>tools:</code> frontmatter and supports Win32 junctions/copies.
+                        </p>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">index-repo · debt-sweep</span>
+                        <h3><code>&lt; 1s</code> Codebase Index &amp; No Silent Workarounds</h3>
+                        <p>
+                            Auto-generates a bounded <code>.cache/codebase_index.md</code> (&le; 8 KB) via git
+                            <code>post-checkout</code> hooks and scans diffs in under a second for unlinked
+                            <code>TODO</code>/<code>HACK</code> comments, <code>&ge; 8</code>-case switches,
+                            <code>&ge; 50 KB</code> mega-files, and duplicate top-level symbols.
+                        </p>
+                    </div>
                 </div>
             </div>
         </section>
 
-        <section id="quick-start">
-            <h2>Quick Start</h2>
+        <section id="cache">
+            <div class="container">
+                <div class="section-eyebrow">Empirical Prompt Caching</div>
+                <h2>Why Stale Threads Silently Burn 10x Tokens</h2>
+                <p class="section-lead">
+                    Measured across 18,000+ real agentic coding turns, implicit KV-cache hit rates fall off a cliff once
+                    a thread sits idle. One casual follow-up after lunch re-bills 250k+ tokens uncached.
+                </p>
 
-            <h3>One-Line Install (Recommended)</h3>
-            <pre><code>curl -fsSL https://contextuate.md/install.sh | sh</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                <div class="split">
+                    <div class="panel">
+                        <div>
+                            <div class="panel-title">Observed Implicit KV-Cache Hit Rate</div>
+                            <div class="panel-sub">Idle time since previous model turn (18,000+ turns)</div>
 
-            <h3>Install via npm</h3>
-            <pre><code>npm install -g @esotech/contextuate</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
-            <p>Or use directly with npx:</p>
-            <pre><code>npx @esotech/contextuate init</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                            <div class="curve-row">
+                                <div class="curve-label"><span>0 – 5 min idle</span><span style="color:var(--green)">98.4% hit</span></div>
+                                <div class="curve-bar-track"><div class="curve-bar-fill fill-green" style="width:98.4%"></div></div>
+                            </div>
+                            <div class="curve-row">
+                                <div class="curve-label"><span>5 – 30 min idle</span><span style="color:var(--accent-bright)">~80% hit</span></div>
+                                <div class="curve-bar-track"><div class="curve-bar-fill fill-blue" style="width:80%"></div></div>
+                            </div>
+                            <div class="curve-row">
+                                <div class="curve-label"><span>30 – 120 min idle</span><span style="color:var(--amber)">~50% hit</span></div>
+                                <div class="curve-bar-track"><div class="curve-bar-fill fill-amber" style="width:50%"></div></div>
+                            </div>
+                            <div class="curve-row">
+                                <div class="curve-label"><span>&gt; 120 min idle</span><span style="color:var(--red)">6.9% hit</span></div>
+                                <div class="curve-bar-track"><div class="curve-bar-fill fill-red" style="width:6.9%"></div></div>
+                            </div>
+                        </div>
 
-            <h3>Install from Source</h3>
-            <p>Clone the repository and install globally:</p>
-            <pre><code>git clone https://github.com/esotech/contextuate.git
-cd contextuate
-npm install
-npm run build
-npm link</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                        <p style="font-size:0.83rem; color:var(--text-dim); margin-top:1.5rem;">
+                            Full rules — including static prefix hygiene, reload tiers, and the Clean Switch Rule — live in
+                            <a href="https://github.com/esotech/contextuate/blob/main/standard/PROMPT-CACHING.md" target="_blank" rel="noopener">standard/PROMPT-CACHING.md</a>.
+                        </p>
+                    </div>
 
-            <h3>Initialize Your Project</h3>
-            <p>Navigate to your project directory and run:</p>
-            <pre><code>contextuate init</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
-            <p>The interactive installer will guide you through selecting AI platforms, creating directory structures,
-                and generating configuration files.</p>
+                    <div class="terminal">
+                        <div class="terminal-bar">
+                            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+                            <span style="margin-left:0.5rem;">PreInvocation · session-guard.py</span>
+                        </div>
+                        <div class="terminal-body">
+                            <div><span class="term-dim"># Thread idle 1h 18m with 210k tokens</span></div>
+                            <div><span class="term-dim">&gt;</span> "looks good, add unit tests"</div>
+                            <div class="term-stop">
+                                <strong>Stale prompt-cache guard:</strong> thread idle 1h 18m with ~210k tokens (likely cache miss — would re-read full context uncached). Start a fresh thread or run <code>/compact</code>, or resend your message (or prefix <code>!force</code>) to continue anyway.
+                            </div>
+                            <div><span class="term-ok">✓</span> Stopped pre-call · <strong>0 tokens billed</strong> · prompt prefix untouched</div>
+
+                            <div class="term-nudge">
+                                <strong>Context nudge (~185k tokens):</strong> Good checkpoint to write a handoff artifact, run <code>/compact</code>, or start a fresh thread (hard-stop at ~250k).
+                            </div>
+                            <div style="margin-top:0.5rem;"><span class="term-ok">✓</span> Zero-token inline UI banner (<code>systemMessage: ""</code>)</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </section>
 
-        <section id="cli-usage">
-            <h2>CLI Usage</h2>
+        <section id="harnesses">
+            <div class="container">
+                <div class="section-eyebrow">Modular Per-Harness Packs</div>
+                <h2>Install Only What Each Harness Supports</h2>
+                <p class="section-lead">
+                    Every coding assistant exposes different hook schemas and config files. Contextuate v3 segregates
+                    standards, hooks, and orchestrator skills per harness so you never ship one monolithic bundle.
+                </p>
 
-            <h3>Running Agents</h3>
-            <p>Execute an agent definition with the <code>run</code> command:</p>
-            <pre><code>contextuate run &lt;agent-name&gt; [options]</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                <div class="harness-tabs" role="tablist">
+                    <button class="harness-tab active" data-harness="antigravity" type="button">Antigravity 2.0</button>
+                    <button class="harness-tab" data-harness="claude" type="button">Claude Code</button>
+                    <button class="harness-tab" data-harness="codex" type="button">Codex CLI</button>
+                    <button class="harness-tab" data-harness="gemini-cli" type="button">Gemini CLI</button>
+                </div>
 
-            <p class="note"
-                style="background: rgba(20, 119, 194, 0.1); border-left: 3px solid #1477c2; padding: 0.5rem 1rem; margin: 1rem 0; font-size: 0.9em;">
-                <strong>Power User Tip:</strong> The <code>run</code> command is designed to be used by both humans and
-                AI agents.
-                Agents can use it to <strong>spawn sub-agents</strong> to handle complex sub-tasks in parallel (e.g.,
-                "Run a dedicated bug-fixer agent on this file").
-            </p>
+                <div class="harness-panel active" data-panel="antigravity">
+                    <div>
+                        <h3>Antigravity (2.0+)</h3>
+                        <p>Native <code>AGENTS.md</code> and <code>.agents/</code> discovery paired with <code>PreInvocation</code> lifecycle hooks in <code>~/.gemini/config/hooks.json</code>.</p>
+                        <ul class="check-list">
+                            <li>Enforces 24,000-byte per-file truncation cap &amp; 20k aggregate token budgets</li>
+                            <li>Pre-call <code>session-guard.py</code> with zero-token <code>metadata.user_markdown</code> banners</li>
+                            <li>Optional <code>--agy-json</code> emits canonical AGY 2.0 <code>toolNames</code></li>
+                            <li>Includes vendor-neutral <code>gemini-orchestrator</code> skill (&le; 3.5 KB)</li>
+                        </ul>
+                        <a href="https://github.com/esotech/contextuate/blob/main/harnesses/antigravity/STANDARD.md" target="_blank" rel="noopener">Read harnesses/antigravity/STANDARD.md &rarr;</a>
+                    </div>
+                    <div>
+                        <pre><code>contextuate hooks install --harness antigravity
+contextuate hooks check --harness antigravity
+contextuate link-agents --agy-json</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+                </div>
 
-            <p><strong>Example:</strong></p>
-            <pre><code>contextuate run documentation-expert --task api-refactor --goal "Update API docs" --isolation worktree</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                <div class="harness-panel" data-panel="claude">
+                    <div>
+                        <h3>Claude Code (CLI, Desktop &amp; Projects)</h3>
+                        <p>Native <code>AGENTS.md</code> fallback in Claude Code CLI, plus an opt-in 1-line <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) bridge for Claude Code Projects with zero double-loading.</p>
+                        <ul class="check-list">
+                            <li><code>CLAUDE.md</code> takes precedence in CLI, so <code>@AGENTS.md</code> loads exactly once</li>
+                            <li>Links <code>.agents/</code> into <code>.claude/skills/</code> and <code>.claude/agents/</code></li>
+                            <li>Uses <code>disallowedTools: [Edit, Write]</code> instead of breaking <code>tools:</code></li>
+                            <li>Includes <code>claude-orchestrator</code> skill &amp; 5m/1h prompt-cache guidance</li>
+                        </ul>
+                        <a href="https://github.com/esotech/contextuate/blob/main/harnesses/claude/STANDARD.md" target="_blank" rel="noopener">Read harnesses/claude/STANDARD.md &rarr;</a>
+                    </div>
+                    <div>
+                        <pre><code># Standard Claude CLI / Desktop
+contextuate link-agents --harness claude
 
-            <h3>Context Management</h3>
-            <p>Generate a token-optimized map of your codebase:</p>
-            <pre><code>contextuate index</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+# Also using Claude Code Projects?
+contextuate link-agents --harness claude --claude-shim</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+                </div>
 
-            <p>Interactively add files to your main context:</p>
-            <pre><code>contextuate add-context</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                <div class="harness-panel" data-panel="codex">
+                    <div>
+                        <h3>OpenAI Codex CLI</h3>
+                        <p>Generates deterministic <code>.codex/agents/*.toml</code> role definitions and <code>.codex/config.toml</code> directly from canonical <code>.agents/agents/</code>.</p>
+                        <ul class="check-list">
+                            <li>Automatic <code>sandbox_mode = "read-only"</code> vs <code>"workspace-write"</code></li>
+                            <li>Bounded concurrency defaults (<code>max_threads = 4</code>, <code>max_depth = 1</code>)</li>
+                            <li>No <code>fork_thread</code> sprawl &amp; Clean Switch cache discipline</li>
+                            <li>Includes <code>codex-orchestrator</code> skill (&le; 3.5 KB)</li>
+                        </ul>
+                        <a href="https://github.com/esotech/contextuate/blob/main/harnesses/codex/STANDARD.md" target="_blank" rel="noopener">Read harnesses/codex/STANDARD.md &rarr;</a>
+                    </div>
+                    <div>
+                        <pre><code>contextuate link-agents --harness codex
+contextuate link-agents --harness codex --check</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+                </div>
 
-            <h3>Agent Management</h3>
-            <p>Scaffold a new agent definition:</p>
-            <pre><code>contextuate create-agent &lt;name&gt;</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
-
-            <h3>Cleanup</h3>
-            <p>Safely remove framework files (only unmodified ones):</p>
-            <pre><code>contextuate remove</code><button class="copy-btn" onclick="copyCode(this)">Copy</button></pre>
+                <div class="harness-panel" data-panel="gemini-cli">
+                    <div>
+                        <h3>Standalone Gemini CLI</h3>
+                        <p>Additive <code>context.fileName</code> configuration in <code>~/.gemini/settings.json</code> so repositories stay on <code>AGENTS.md</code> without <code>GEMINI.md</code> symlinks.</p>
+                        <ul class="check-list">
+                            <li>Adds <code>"AGENTS.md"</code> to <code>context.fileName</code> while preserving existing <code>GEMINI.md</code></li>
+                            <li>Generates thin local wrappers in <code>.gemini/agents/*.md</code></li>
+                            <li>Auto-prunes orphaned wrappers when canonical agents are retired</li>
+                        </ul>
+                        <a href="https://github.com/esotech/contextuate/blob/main/harnesses/gemini-cli/STANDARD.md" target="_blank" rel="noopener">Read harnesses/gemini-cli/STANDARD.md &rarr;</a>
+                    </div>
+                    <div>
+                        <pre><code>contextuate hooks install --harness gemini-cli
+contextuate link-agents --harness gemini-cli</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+                </div>
+            </div>
         </section>
 
+        <section id="budgets">
+            <div class="container">
+                <div class="section-eyebrow">Deterministic Budgets</div>
+                <h2>Enforced in Under a Second</h2>
+                <p class="section-lead">
+                    Every budget in <code>standard/CORE.md</code> is checked automatically by
+                    <code>contextuate check-budgets</code> locally and in CI.
+                </p>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Artifact</th>
+                                <th>Warn</th>
+                                <th>Hard Fail</th>
+                                <th>Command</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>Compiled global instructions</td>
+                                <td><code>&ge; 20 KB</code></td>
+                                <td><code>&ge; 24,000 B</code></td>
+                                <td><code>check-budgets --global &lt;file&gt;</code></td>
+                            </tr>
+                            <tr>
+                                <td>Repository <code>AGENTS.md</code> (standard)</td>
+                                <td>—</td>
+                                <td><code>&gt; 6 KB</code></td>
+                                <td><code>check-budgets</code></td>
+                            </tr>
+                            <tr>
+                                <td>Repository <code>AGENTS.md</code> (multi-platform library)</td>
+                                <td>—</td>
+                                <td><code>&gt; 18 KB</code></td>
+                                <td><code>check-budgets --library</code></td>
+                            </tr>
+                            <tr>
+                                <td>Skill body (<code>SKILL.md</code>)</td>
+                                <td>—</td>
+                                <td><code>&gt; 3.5 KB</code></td>
+                                <td><code>check-budgets</code></td>
+                            </tr>
+                            <tr>
+                                <td>Skill <code>description</code> frontmatter</td>
+                                <td>—</td>
+                                <td><code>&gt; 240 chars</code></td>
+                                <td><code>check-budgets</code></td>
+                            </tr>
+                            <tr>
+                                <td>Subagent definition (<code>.agents/agents/*.md</code>)</td>
+                                <td>—</td>
+                                <td><code>&gt; 2.5 KB</code></td>
+                                <td><code>check-budgets</code></td>
+                            </tr>
+                            <tr>
+                                <td>Generated <code>.cache/codebase_index.md</code></td>
+                                <td>—</td>
+                                <td><code>&gt; 8 KB</code></td>
+                                <td><code>index-repo</code> / <code>check-budgets</code></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section id="quickstart">
+            <div class="container">
+                <div class="section-eyebrow">3-Minute Quick Start</div>
+                <h2>Adopt Contextuate v3 in Any Repository</h2>
+                <p class="section-lead">
+                    Zero config files required. Run the checks directly against any existing repo and wire the
+                    <code>--check</code> gates into CI.
+                </p>
+
+                <pre><code># 1. Enforce AGENTS.md, SKILL.md, subagent, and index budgets
+contextuate check-budgets
+
+# 2. Project .agents/{skills,agents} to all harnesses (CI drift check with --check)
+contextuate link-agents
+contextuate link-agents --check
+
+# 3. Generate &lt;= 8 KB .cache/codebase_index.md + worktree-aware git hooks
+contextuate index-repo --ensure-ignore --install-hook
+
+# 4. Run &lt; 1s deterministic debt sweep on your diff
+contextuate debt-sweep --diff
+
+# 5. Install per-harness lifecycle hooks (only for harnesses on this machine)
+contextuate hooks status
+contextuate hooks install --harness antigravity</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
     </main>
 
     <footer>
-        <div class="container">
-
-            <p style="margin-bottom: 0.5rem;">
-                Created by <a href="https://github.com/geilt">Alexander Conroy</a>
-                AKA <a href="https://geilt.com">"Geilt the Architect"</a>
-                (<a href="https://x.com/geilt" target="_blank">@geilt</a>) Founder of
-                <a href="https://www.tldcrm.com" target="_blank" title="TLDCRM">
-                    <img src="assets/tldcrm.png" alt="TLDCRM" class="footer-logo"
-                        style="height: 18px; margin-top: -2px;">TLDCRM - Total Lead Domination
-                </a>
-            </p>
-            <p style="margin-bottom: 1rem; display: flex; align-items: center; justify-content: center; gap: 8px;">
-                <a href="https://esotech.com" target="_blank" title="Esotech">
-                    Powered by<img src="assets/esotech.png" alt="Esotech" class="footer-logo"
-                        style="height: 24px;">Esotech
-                </a>
-            </p>
-            <p>Released under the <a href="https://github.com/esotech/contextuate/blob/main/LICENSE">MIT License</a>.
-            </p>
+        <div class="container footer-inner">
+            <div>
+                <div class="footer-brand">
+                    <span>Created by <a href="https://github.com/geilt" target="_blank" rel="noopener">Alexander Conroy</a></span>
+                    <span>·</span>
+                    <a href="https://esotech.com" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);">
+                        <span>Maintained by</span>
+                        <img src="assets/esotech.png" alt="Esotech" class="footer-logo">
+                    </a>
+                </div>
+            </div>
+            <div class="footer-links">
+                <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/harnesses" target="_blank" rel="noopener">Harnesses</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/skills/multi-harness-authoring" target="_blank" rel="noopener">Authoring Skill</a>
+                <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+                <a href="https://github.com/esotech/contextuate/tree/legacy/v2" target="_blank" rel="noopener">Legacy v2</a>
+            </div>
         </div>
     </footer>
 
     <script>
-        // Fetch version from package.json
+        const INSTALL_COMMANDS = {
+            npm: 'npm install -g @esotech/contextuate',
+            curl: 'curl -fsSL https://contextuate.md/install.sh | bash',
+            npx: 'npx @esotech/contextuate check-budgets'
+        };
+        let activeInstall = 'npm';
+
+        document.querySelectorAll('.tab-btn[data-install]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                activeInstall = btn.dataset.install;
+                document.querySelectorAll('.tab-btn[data-install]').forEach((b) => b.classList.remove('active'));
+                btn.classList.add('active');
+                const codeEl = document.getElementById('install-cmd');
+                codeEl.innerHTML = '<span class="install-prompt">$</span>' + INSTALL_COMMANDS[activeInstall];
+            });
+        });
+
+        document.querySelectorAll('.harness-tab[data-harness]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const key = btn.dataset.harness;
+                document.querySelectorAll('.harness-tab').forEach((b) => b.classList.remove('active'));
+                document.querySelectorAll('.harness-panel').forEach((p) => p.classList.remove('active'));
+                btn.classList.add('active');
+                const panel = document.querySelector('.harness-panel[data-panel="' + key + '"]');
+                if (panel) panel.classList.add('active');
+            });
+        });
+
+        function flashCopied(btn) {
+            const orig = btn.innerText;
+            btn.innerText = 'Copied!';
+            setTimeout(() => { btn.innerText = orig; }, 1800);
+        }
+
+        function copyInstall(btn) {
+            navigator.clipboard.writeText(INSTALL_COMMANDS[activeInstall]).then(() => flashCopied(btn)).catch(() => {});
+        }
+
+        function copyPre(btn) {
+            const code = btn.parentElement.querySelector('code');
+            navigator.clipboard.writeText(code.innerText).then(() => flashCopied(btn)).catch(() => {});
+        }
+
         fetch('https://raw.githubusercontent.com/esotech/contextuate/main/package.json')
-            .then(response => response.json())
-            .then(data => {
-                const versionTag = document.getElementById('version-tag');
-                if (data.version) {
-                    versionTag.textContent = 'v' + data.version;
-                    versionTag.style.display = 'inline-block';
+            .then((r) => r.json())
+            .then((data) => {
+                if (data && data.version && data.version.startsWith('3.')) {
+                    document.getElementById('version-tag').textContent = 'v' + data.version;
                 }
             })
-            .catch(console.error);
-
-        function copyCode(button) {
-            const pre = button.parentElement;
-            const code = pre.querySelector('code');
-            const range = document.createRange();
-            range.selectNode(code);
-            window.getSelection().removeAllRanges();
-            window.getSelection().addRange(range);
-
-            try {
-                navigator.clipboard.writeText(code.innerText).then(() => {
-                    const originalText = button.innerText;
-                    button.innerText = 'Copied!';
-                    setTimeout(() => {
-                        button.innerText = originalText;
-                    }, 2000);
-                });
-            } catch (err) {
-                console.error('Failed to copy', err);
-            }
-            window.getSelection().removeAllRanges();
-        }
+            .catch(() => {});
     </script>
 </body>
 
