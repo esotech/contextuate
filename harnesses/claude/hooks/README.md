@@ -23,7 +23,7 @@ Unlike Antigravity (`PreInvocation` with `terminationBehavior: "terminate"` and 
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.claude/scripts/session-guard-claude.py",
+            "command": "node ~/.claude/scripts/session-guard-claude.mjs",
             "timeout": 5
           }
         ]
@@ -33,4 +33,4 @@ Unlike Antigravity (`PreInvocation` with `terminationBehavior: "terminate"` and 
 }
 ```
 
-A dedicated `session-guard-claude.py` adapter reading Claude Code JSONL transcripts (checking 5-minute / 1-hour cache TTL cliffs and context ceiling bands) is tracked as a follow-up to v3.0.0. Run `contextuate hooks status` to inspect installed hooks per harness.
+A dedicated zero-dependency Node.js `session-guard-claude.mjs` adapter reading Claude Code JSONL transcripts (checking 5-minute / 1-hour cache TTL cliffs and context ceiling bands) is tracked as a follow-up to v3.0.0. Run `contextuate hooks status` to inspect installed hooks per harness.
