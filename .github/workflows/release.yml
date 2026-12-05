@@ -20,10 +20,6 @@ jobs:
         with:
           node-version: "26"
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Check SemVer version and tag status
         id: meta
         run: |
