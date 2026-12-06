@@ -1,8 +1,9 @@
 {
-  "hooks": {
+  "session-guard": {
     "PreInvocation": [
       {
-        "command": "python3 ~/.gemini/config/scripts/session-guard.py",
+        "type": "command",
+        "command": "node ~/.gemini/config/scripts/session-guard.mjs",
         "timeout": 5
       }
     ]

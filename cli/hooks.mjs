@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
-const AGY_SOURCE_SCRIPT = path.join(PKG_ROOT, 'harnesses', 'antigravity', 'hooks', 'session-guard.py');
+const AGY_SOURCE_SCRIPT = path.join(PKG_ROOT, 'harnesses', 'antigravity', 'hooks', 'session-guard.mjs');
+const AGY_GROUP_NAME = 'session-guard';
 
 const SUPPORTED_HARNESSES = ['antigravity', 'claude', 'codex'];
 
@@ -18,6 +20,31 @@ function readJsonSafe(filePath, fallback = {}) {
 function writeJsonPretty(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+}
+
+function quoteIfNeeded(value) {
+  return /\s/.test(value) ? `"${value}"` : value;
+}
+
+export function isNodeInNonInteractivePath() {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('cmd', ['/c', 'where node'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2000,
+        encoding: 'utf8',
+      });
+      return Boolean(out && out.trim());
+    }
+    const out = execFileSync('sh', ['-c', 'command -v node'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+      encoding: 'utf8',
+    });
+    return Boolean(out && out.trim());
+  } catch {
+    return false;
+  }
 }
 
 export function detectHarnesses(homeDir = os.homedir()) {
@@ -34,21 +61,57 @@ export function detectHarnesses(homeDir = os.homedir()) {
   return detected;
 }
 
-function antigravityPaths(homeDir) {
+function antigravityPaths(homeDir, { isDefaultHome = false, nodeInPath = true } = {}) {
   const configDir = path.join(homeDir, '.gemini', 'config');
-  const scriptPath = path.join(configDir, 'scripts', 'session-guard.py');
+  const scriptPath = path.join(configDir, 'scripts', 'session-guard.mjs');
+  const legacyScriptPath = path.join(configDir, 'scripts', 'session-guard.py');
   const hooksJson = path.join(configDir, 'hooks.json');
-  const command = `python3 ${scriptPath}`;
-  return { configDir, scriptPath, hooksJson, command };
+  const nodeBin = nodeInPath ? 'node' : quoteIfNeeded(process.execPath);
+  const scriptRef = isDefaultHome ? '~/.gemini/config/scripts/session-guard.mjs' : `"${scriptPath}"`;
+  const command = `${nodeBin} ${scriptRef}`;
+  return { configDir, scriptPath, legacyScriptPath, hooksJson, command };
 }
 
-function isSessionGuardEntry(entry) {
-  return Boolean(entry && typeof entry.command === 'string' && entry.command.includes('session-guard.py'));
+function isAnySessionGuardEntry(entry) {
+  return Boolean(entry && typeof entry.command === 'string' && /session-guard\.(mjs|py)\b/.test(entry.command));
 }
 
-function handleAntigravity(action, homeDir) {
-  const { scriptPath, hooksJson, command } = antigravityPaths(homeDir);
+function isCurrentSessionGuardEntry(entry) {
+  return Boolean(
+    entry &&
+      entry.type === 'command' &&
+      typeof entry.command === 'string' &&
+      entry.command.includes('session-guard.mjs')
+  );
+}
+
+function removeLegacyHooksWrapperEntries(cfg) {
+  if (!cfg || typeof cfg !== 'object' || !cfg.hooks || typeof cfg.hooks !== 'object') {
+    return false;
+  }
+  if (!Array.isArray(cfg.hooks.PreInvocation)) {
+    return false;
+  }
+  const before = cfg.hooks.PreInvocation.length;
+  cfg.hooks.PreInvocation = cfg.hooks.PreInvocation.filter((e) => !isAnySessionGuardEntry(e));
+  const removed = cfg.hooks.PreInvocation.length < before;
+  if (removed && cfg.hooks.PreInvocation.length === 0) {
+    delete cfg.hooks.PreInvocation;
+    if (Object.keys(cfg.hooks).length === 0) {
+      delete cfg.hooks;
+    }
+  }
+  return removed;
+}
+
+function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePath = isNodeInNonInteractivePath } = {}) {
+  const nodeInPath = checkNodePath();
+  const { scriptPath, legacyScriptPath, hooksJson, command } = antigravityPaths(homeDir, {
+    isDefaultHome,
+    nodeInPath,
+  });
   const sourceContent = fs.readFileSync(AGY_SOURCE_SCRIPT, 'utf8');
+  const warnings = [];
 
   if (action === 'install') {
     fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
@@ -57,48 +120,100 @@ function handleAntigravity(action, homeDir) {
       fs.chmodSync(scriptPath, 0o755);
     } catch {}
 
-    const cfg = readJsonSafe(hooksJson, {});
-    if (!cfg.hooks || typeof cfg.hooks !== 'object') cfg.hooks = {};
-    if (!Array.isArray(cfg.hooks.PreInvocation)) cfg.hooks.PreInvocation = [];
+    let migratedLegacy = false;
+    if (fs.existsSync(legacyScriptPath)) {
+      fs.unlinkSync(legacyScriptPath);
+      migratedLegacy = true;
+    }
 
-    const existingIdx = cfg.hooks.PreInvocation.findIndex(isSessionGuardEntry);
-    const entry = { command, timeout: 5 };
+    const cfg = readJsonSafe(hooksJson, {});
+    if (removeLegacyHooksWrapperEntries(cfg)) {
+      migratedLegacy = true;
+    }
+
+    if (!cfg[AGY_GROUP_NAME] || typeof cfg[AGY_GROUP_NAME] !== 'object' || Array.isArray(cfg[AGY_GROUP_NAME])) {
+      cfg[AGY_GROUP_NAME] = {};
+    }
+    if (!Array.isArray(cfg[AGY_GROUP_NAME].PreInvocation)) {
+      cfg[AGY_GROUP_NAME].PreInvocation = [];
+    }
+
+    const list = cfg[AGY_GROUP_NAME].PreInvocation;
+    const existingIdx = list.findIndex(isAnySessionGuardEntry);
+    const entry = { type: 'command', command, timeout: 5 };
     if (existingIdx >= 0) {
-      cfg.hooks.PreInvocation[existingIdx] = entry;
+      list[existingIdx] = entry;
     } else {
-      cfg.hooks.PreInvocation.push(entry);
+      list.push(entry);
     }
     writeJsonPretty(hooksJson, cfg);
+
+    if (!nodeInPath) {
+      warnings.push(
+        `node not found in non-interactive shell PATH; pinned hook command to ${quoteIfNeeded(process.execPath)}`
+      );
+    }
+    const suffix = migratedLegacy ? ' (migrated legacy session-guard.py)' : '';
+    const warnSuffix = warnings.length ? ` [warn: ${warnings.join('; ')}]` : '';
     return {
       harness: 'antigravity',
       ok: true,
-      message: `installed session-guard.py -> ${scriptPath} and registered PreInvocation in ${hooksJson}`,
+      migratedLegacy,
+      nodeInPath,
+      warnings,
+      message: `installed session-guard.mjs -> ${scriptPath} and registered "${AGY_GROUP_NAME}" PreInvocation in ${hooksJson}${suffix}${warnSuffix}`,
     };
   }
 
   if (action === 'check' || action === 'status') {
     const scriptExists = fs.existsSync(scriptPath);
     const scriptMatches = scriptExists && fs.readFileSync(scriptPath, 'utf8') === sourceContent;
+    const legacyScriptExists = fs.existsSync(legacyScriptPath);
     let hookRegistered = false;
+    let legacyHookPresent = false;
+    let registeredCommand = '';
+
     if (fs.existsSync(hooksJson)) {
       try {
         const cfg = readJsonSafe(hooksJson, {});
-        const list = cfg?.hooks?.PreInvocation;
-        hookRegistered = Array.isArray(list) && list.some(isSessionGuardEntry);
+        const groupList = cfg?.[AGY_GROUP_NAME]?.PreInvocation;
+        if (Array.isArray(groupList)) {
+          const match = groupList.find(isCurrentSessionGuardEntry);
+          if (match) {
+            hookRegistered = true;
+            registeredCommand = match.command;
+          }
+        }
+        const legacyList = cfg?.hooks?.PreInvocation;
+        if (Array.isArray(legacyList) && legacyList.some(isAnySessionGuardEntry)) {
+          legacyHookPresent = true;
+        }
       } catch {
         hookRegistered = false;
       }
     }
-    const ok = scriptMatches && hookRegistered;
+
+    if (!nodeInPath && registeredCommand.startsWith('node ')) {
+      warnings.push(
+        'node is not resolvable in a non-interactive shell PATH; run `contextuate hooks install --harness antigravity` to pin the absolute Node.js binary'
+      );
+    }
+
+    const ok = scriptMatches && hookRegistered && !legacyScriptExists && !legacyHookPresent;
+    const warnSuffix = warnings.length ? ` [warn: ${warnings.join('; ')}]` : '';
     return {
       harness: 'antigravity',
       ok,
       scriptExists,
       scriptMatches,
       hookRegistered,
+      legacyScriptExists,
+      legacyHookPresent,
+      nodeInPath,
+      warnings,
       message: ok
-        ? `antigravity: session-guard.py installed and registered (${hooksJson})`
-        : `antigravity: drift detected (scriptExists=${scriptExists}, scriptMatches=${scriptMatches}, hookRegistered=${hookRegistered})`,
+        ? `antigravity: session-guard.mjs installed and registered in "${AGY_GROUP_NAME}" (${hooksJson})${warnSuffix}`
+        : `antigravity: drift detected (scriptExists=${scriptExists}, scriptMatches=${scriptMatches}, hookRegistered=${hookRegistered}, legacyScriptExists=${legacyScriptExists}, legacyHookPresent=${legacyHookPresent})${warnSuffix}`,
     };
   }
 
@@ -109,12 +224,38 @@ function handleAntigravity(action, homeDir) {
       fs.unlinkSync(scriptPath);
       removedScript = true;
     }
+    if (fs.existsSync(legacyScriptPath)) {
+      fs.unlinkSync(legacyScriptPath);
+      removedScript = true;
+    }
     if (fs.existsSync(hooksJson)) {
       const cfg = readJsonSafe(hooksJson, {});
-      if (Array.isArray(cfg?.hooks?.PreInvocation)) {
-        const before = cfg.hooks.PreInvocation.length;
-        cfg.hooks.PreInvocation = cfg.hooks.PreInvocation.filter((e) => !isSessionGuardEntry(e));
-        removedEntry = cfg.hooks.PreInvocation.length < before;
+      let changed = false;
+
+      if (Array.isArray(cfg?.[AGY_GROUP_NAME]?.PreInvocation)) {
+        const before = cfg[AGY_GROUP_NAME].PreInvocation.length;
+        cfg[AGY_GROUP_NAME].PreInvocation = cfg[AGY_GROUP_NAME].PreInvocation.filter(
+          (e) => !isAnySessionGuardEntry(e)
+        );
+        if (cfg[AGY_GROUP_NAME].PreInvocation.length < before) {
+          removedEntry = true;
+          changed = true;
+          if (cfg[AGY_GROUP_NAME].PreInvocation.length === 0) {
+            delete cfg[AGY_GROUP_NAME].PreInvocation;
+            const remainingKeys = Object.keys(cfg[AGY_GROUP_NAME]).filter((k) => k !== 'enabled');
+            if (remainingKeys.length === 0) {
+              delete cfg[AGY_GROUP_NAME];
+            }
+          }
+        }
+      }
+
+      if (removeLegacyHooksWrapperEntries(cfg)) {
+        removedEntry = true;
+        changed = true;
+      }
+
+      if (changed) {
         writeJsonPretty(hooksJson, cfg);
       }
     }
@@ -123,7 +264,7 @@ function handleAntigravity(action, homeDir) {
       ok: true,
       removedScript,
       removedEntry,
-      message: `antigravity: uninstalled session-guard.py (script=${removedScript}, hookEntry=${removedEntry})`,
+      message: `antigravity: uninstalled session-guard (script=${removedScript}, hookEntry=${removedEntry})`,
     };
   }
 
@@ -144,9 +285,11 @@ function handleInformationalHarness(harness, action, homeDir) {
 }
 
 export function runHooks(action = 'status', options = {}) {
+  const isDefaultHome = !options.homeDir || path.resolve(options.homeDir) === path.resolve(os.homedir());
   const homeDir = options.homeDir ? path.resolve(options.homeDir) : os.homedir();
   const quiet = Boolean(options.quiet);
   const harnessArg = options.harness || (action === 'status' ? 'detect' : null);
+  const checkNodePath = typeof options.checkNodePath === 'function' ? options.checkNodePath : isNodeInNonInteractivePath;
 
   if (!['install', 'check', 'uninstall', 'status'].includes(action)) {
     throw new Error(`Unknown hooks action "${action}". Expected: install, check, uninstall, status`);
@@ -176,7 +319,7 @@ export function runHooks(action = 'status', options = {}) {
   for (const h of targets) {
     let res;
     if (h === 'antigravity') {
-      res = handleAntigravity(action, homeDir);
+      res = handleAntigravity(action, homeDir, { isDefaultHome, checkNodePath });
     } else {
       res = handleInformationalHarness(h, action, homeDir);
     }
@@ -221,7 +364,7 @@ Options:
   -h, --help         Show this help`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const parsed = parseHooksArgs(process.argv.slice(2));
   if (parsed.help) {
     printHooksHelp();

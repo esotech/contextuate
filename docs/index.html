@@ -83,7 +83,7 @@
             <div class="metrics-strip">
                 <div class="metric">
                     <div class="metric-value">0 deps</div>
-                    <div class="metric-label">Pure Node 26 LTS &amp; Python stdlib</div>
+                    <div class="metric-label">Pure Node 26 LTS ESM</div>
                 </div>
                 <div class="metric">
                     <div class="metric-value">&lt; 15 ms</div>
@@ -139,7 +139,7 @@
                         <p>
                             Enforce file sizes, skill-name collisions, and unlinked code workarounds in <code>&lt; 1s</code>
                             via CI (<code>check-budgets</code>, <code>debt-sweep</code>), and block stale-cache turns
-                            before tokens are billed via runtime hooks (<code>session-guard.py</code>).
+                            before tokens are billed via runtime hooks (<code>session-guard.mjs</code>).
                         </p>
                     </div>
                 </div>
@@ -176,7 +176,7 @@
                         <span class="card-badge">Pre-Call Hook</span>
                         <h3>Prompt-Cache &amp; Context-Ceiling Guard</h3>
                         <p>
-                            <code>session-guard.py</code> reads only the tail of the active transcript before the API
+                            <code>session-guard.mjs</code> reads only the tail of the active transcript before the API
                             call runs. It halts stale or over-ceiling threads with zero billing, emits zero-token inline
                             UI nudges at 180k, and honors 1-shot resend or <code>!force</code> overrides with a full
                             <code>+100k</code> cooldown.
@@ -262,7 +262,7 @@
                     <div class="terminal">
                         <div class="terminal-bar">
                             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-                            <span style="margin-left:0.5rem;">PreInvocation · session-guard.py</span>
+                            <span style="margin-left:0.5rem;">PreInvocation · session-guard.mjs</span>
                         </div>
                         <div class="terminal-body">
                             <div><span class="term-dim"># Thread idle 1h 18m with 210k tokens</span></div>
@@ -303,7 +303,7 @@
                         <p>Native <code>AGENTS.md</code> and <code>.agents/</code> discovery with shared <code>~/.gemini/config/</code> hooks across Antigravity surfaces (IDE &amp; CLI).</p>
                         <ul class="check-list">
                             <li>Enforces 24,000-byte per-file truncation cap &amp; 20k aggregate token budgets</li>
-                            <li>Pre-call <code>session-guard.py</code> in <code>~/.gemini/config/hooks.json</code> with zero-token <code>metadata.user_markdown</code> banners</li>
+                            <li>Pre-call <code>session-guard.mjs</code> in <code>~/.gemini/config/hooks.json</code> with zero-token <code>metadata.user_markdown</code> banners</li>
                             <li>Optional <code>--agy-json</code> emits canonical AGY 2.0 <code>toolNames</code></li>
                             <li>Includes vendor-neutral <code>gemini-orchestrator</code> skill (&le; 3.5 KB)</li>
                         </ul>
