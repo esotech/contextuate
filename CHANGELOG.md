@@ -2,6 +2,21 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.1.0] - 2026-12-05
+
+### Added
+- **Once-per-version CLI update checker (`#19`, PR `#20`):** Added `cli/update-check.mjs` wired into `cli/contextuate.mjs` (`--no-update-check` opt-out, `./cli/update-check` export). Checks GitHub Releases latest (with npm registry fallback) once per `24h`, prompts `[y/N]` at most once per unseen version on interactive TTY (`npm install -g @esotech/contextuate@<ver>` with release `.tgz` fallback), prints a `git pull` notice in local clones, and fails open offline.
+- **Multi-language `index-repo` extraction & progressive `<= 8 KB` compaction (`#15`, PR `#18`):** Added `.php` and `.jsx` support across `cli/index-repo.mjs` and `cli/debt-sweep.mjs`; expanded language-aware extractors (JS/TS `export const`/arrow helpers & types, PHP classes/traits/functions, Go `func`/`type`, Rust `pub fn`/`struct`/`enum`/`trait`, Python `def`/`class`, Swift, Shell); included untracked non-ignored files (`git ls-files --cached --others --exclude-standard`); added duplicate function/type `<file:line>` radar; and replaced raw tail slicing with progressive section-cap compaction.
+- **Win32 orphan pruning & lexical `debt-sweep` test coverage (`#14`, PR `#17`):** Expanded `tests/cli.test.js` for strict self-scan, Allman `switch`, untracked `--diff`, minimal-`PATH` `post-checkout` hook execution, and Win32 copy-mode orphan cleanup.
+
+### Changed
+- **Zero-dependency Node.js 26 LTS ESM `session-guard` & hook schema (PR `#12`, `#10`/`#11`):** Ported `session-guard.mjs` to pure Node 26 ESM (eliminating Python from runtime, CI, and tests), aligned `cli/hooks.mjs` with the `"session-guard"` hook-group schema and quoted `process.execPath` fallback, and migrated legacy `session-guard.py` entries cleanly.
+
+### Fixed
+- **`debt-sweep --strict` false positives, Allman `switch`, & `--diff` untracked files (`#14`, PR `#17`):** Scanned only extracted comment spans (skipping code strings, template literals, and regex literals), tightened `\bshim\s+for\b` phrasing, handled next-line `switch (...) {`, and included untracked working-tree files under `--diff`.
+- **Non-login shell `index-repo` git hook fallback (`#14`, PR `#17`):** Added pinned `process.execPath` fallback in `post-checkout` / `post-merge` when `contextuate` is absent from minimal non-login `PATH`s.
+- **Win32 copy-mode agent pruning (`#14`, PR `#17`):** Marked Win32 copied agent files with `GEN_TAG` and pruned orphaned copies while preserving unmanaged manual agent files.
+
 ## [3.0.1] - 2026-12-04
 
 ### Changed
