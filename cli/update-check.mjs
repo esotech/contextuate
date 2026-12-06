@@ -47,7 +47,7 @@ function isTruthyEnv(val) {
 export function shouldSkipUpdateCheck({ argv = [], env = process.env, command = '' } = {}) {
   if (isTruthyEnv(env.CI) || isTruthyEnv(env.CONTEXTUATE_NO_UPDATE_CHECK)) return true;
   if (!command) return true;
-  const skipFlags = new Set(['--quiet', '-q', '--no-update-check', '-h', '--help', '-v', '--version']);
+  const skipFlags = new Set(['--quiet', '-q', '--no-update-check', '--_worker', '-h', '--help', '-v', '--version']);
   if (skipFlags.has(command)) return true;
   return argv.some((arg) => skipFlags.has(arg));
 }

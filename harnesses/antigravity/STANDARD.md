@@ -27,3 +27,12 @@ Antigravity surfaces (IDE, CLI) share `~/.gemini/config/` for global rules, scri
 - **Zero-billing hard stop:** Returning `{"injectSteps": [{"errorMessage": {"userMessage": "..."}}], "terminationBehavior": "terminate"}` halts a stale-cache or over-ceiling turn before any model tokens are billed.
 - **Zero-token inline UI banner:** Returning `{"injectSteps": [{"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": "..."}}}]}` renders an inline warning to the human without adding a single token to the model prompt or mutating the KV cache.
 - **Install:** `contextuate hooks install --harness antigravity` (verify with `contextuate hooks check --harness antigravity`, remove with `contextuate hooks uninstall --harness antigravity`).
+
+## 5. Detached Remote Control Daemon Restart & Update (`contextuate agy`)
+
+Running `agy remote-control stop` directly inside an active Remote Control turn terminates the daemon hosting the shell before `agy update` or `agy remote-control start` can execute. Use the detached Node.js commands instead:
+
+- `contextuate agy restart` — Detached `stop -> start` (reloads edited `~/.gemini/config/projects/*.json` or MCP configs without updating `agy`).
+- `contextuate agy update` — Detached `stop -> agy update -> start`.
+- `contextuate agy status` / `contextuate agy logs [N]` — Read-only daemon health, lock state, and restart log inspection.
+- **OS isolation:** Uses a transient `systemd-run --user` unit on Linux, a transient `launchctl bootstrap gui/<uid>` LaunchAgent on macOS (escaping `com.google.antigravity-cli-daemon`'s job group), and detached `child_process.spawn` elsewhere.

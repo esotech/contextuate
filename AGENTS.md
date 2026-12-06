@@ -24,6 +24,6 @@ Public, vendor-neutral open-source repository for **Contextuate v3** (`@esotech/
 - `standard/` — Harness-neutral standards (`CORE.md`, `DOCS-LAYOUT.md`, `PROMPT-CACHING.md`, `MULTI-ROOT.md`).
 - `harnesses/{antigravity,claude,codex}/` — Segregated per-harness standards, hooks, and orchestrator skills.
 - `skills/multi-harness-authoring/` — Cross-harness authoring skill + frontmatter reference matrix.
-- `cli/` — Zero-dependency Node 26 ESM CLI (`link-agents`, `check-budgets`, `debt-sweep`, `index-repo`, `hooks`).
+- `cli/` — Zero-dependency Node 26 ESM CLI (`link-agents`, `check-budgets`, `debt-sweep`, `index-repo`, `hooks`, `agy`).
 - `docs/` — GitHub Pages site (`https://contextuate.md/`).
 - `tests/` — Zero-dependency Node 26 unit suites (`node --test`) and `public-boundary.test.js`.

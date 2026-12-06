@@ -66,6 +66,12 @@ contextuate hooks status
 # Install Antigravity PreInvocation session-guard.mjs (stale-cache hard stop + inline nudge)
 contextuate hooks install --harness antigravity
 contextuate hooks check --harness antigravity
+
+# Detached Antigravity Remote Control daemon restart / update (safe inside an active agent turn)
+contextuate agy restart          # Detached stop + start (reloads sidebar/project config)
+contextuate agy update           # Detached stop + `agy update` + start
+contextuate agy status           # Read-only daemon, PID, lock, and log status
+contextuate agy logs 30          # Tail recent restart logs
 ```
 
 ---
@@ -91,7 +97,8 @@ contextuate/
 │   ├── check-budgets.mjs            # Hard size, description, and skill-collision checks
 │   ├── debt-sweep.mjs               # < 1s deterministic code-debt scanner
 │   ├── index-repo.mjs               # < 1s .cache/codebase_index.md (<= 8 KB) + git hooks
-│   └── hooks.mjs                    # Per-harness hook install / check / uninstall / status
+│   ├── hooks.mjs                    # Per-harness hook install / check / uninstall / status
+│   └── agy.mjs                      # Detached Antigravity Remote Control restart, update, status, logs
 ├── docs/                            # GitHub Pages -> https://contextuate.md/
 └── tests/                           # Zero-dependency Node 26 unit tests & strict public-boundary leak gate
 ```
