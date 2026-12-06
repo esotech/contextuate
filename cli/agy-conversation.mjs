@@ -891,10 +891,14 @@ async function handleCopy(opts) {
   const title = opts.title || `Copy of ${displayTitle(source)}`;
   const tags = opts.tags?.length ? opts.tags : source.annotations?.tags || source.metadata?.tags || [];
   const customPrompt = readPromptText(opts);
-  const promptText =
-    customPrompt ||
-    `Continue from previous conversation "${displayTitle(source)}" (id: ${source.id}). ` +
-      `Summary: ${source.state?.summary || '(none)'}`;
+  const env = opts.env || process.env;
+  const appDataDir = (env.ANTIGRAVITY_APP_DATA_DIR || '').trim();
+  const artifactDir = appDataDir ? path.join(appDataDir, 'brain', source.id) : `brain/${source.id}`;
+  const provenanceHeader =
+    `[Copied from conversation "${displayTitle(source)}" (id: ${source.id}; artifacts: ${artifactDir})]`;
+  const promptText = customPrompt
+    ? `${provenanceHeader}\n\n${customPrompt}`
+    : `${provenanceHeader}\n\nSummary: ${source.state?.summary || '(none)'}`;
 
   const payload = {
     title,

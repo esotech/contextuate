@@ -327,4 +327,27 @@ test('copy creates a handoff conversation in target project via ConversationServ
   assert.equal(createCall.body.model, 'gemini-4-neon-medium');
   assert.equal(createCall.body.title, 'Copy of Deploy Pipeline Fix');
   assert.match(createCall.body.prompt[0].text, /11111111-1111-4111-8111-111111111111/);
+  assert.match(createCall.body.prompt[0].text, /artifacts: brain\/11111111-1111-4111-8111-111111111111/);
+
+  // Custom --prompt still preserves source UUID + artifact path
+  const customRes = await runAgy('conversation', {
+    ...parseConversationArgs([
+      'copy',
+      '11111111-1111-4111-8111-111111111111',
+      '--to-project',
+      'proj-target',
+      '--prompt',
+      'Pick up step 3',
+      '--quiet',
+    ]),
+    fetchImpl,
+    env: { ...env, ANTIGRAVITY_APP_DATA_DIR: '/tmp/agy-data' },
+    models,
+  });
+  assert.equal(customRes.ok, true);
+  const createCalls = calls.filter((c) => c.method === 'CreateConversation');
+  const customText = createCalls[1].body.prompt[0].text;
+  assert.match(customText, /id: 11111111-1111-4111-8111-111111111111/);
+  assert.match(customText, /artifacts: \/tmp\/agy-data\/brain\/11111111-1111-4111-8111-111111111111/);
+  assert.match(customText, /Pick up step 3/);
 });
