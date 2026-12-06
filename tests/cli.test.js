@@ -225,31 +225,93 @@ test('index-repo generates <= 8 KB codebase_index.md, updates .ignore, and insta
   }
 });
 
-test('hooks installs, checks, and uninstalls per-harness configs without clobbering existing hooks', () => {
-  const fakeHome = makeTempDir('ctx-home-');
+test('hooks installs named session-guard group, migrates legacy v3.0.0 entries, quotes custom home paths, and uninstalls cleanly', () => {
+  const fakeHome = makeTempDir('ctx home with spaces-');
   try {
-    // Seed an unrelated user hook in Antigravity hooks.json
+    // Seed an unrelated top-level group AND a legacy v3.0.0 `hooks.PreInvocation` block with both custom + legacy session-guard.py
     const hooksJson = path.join(fakeHome, '.gemini/config/hooks.json');
-    fs.mkdirSync(path.dirname(hooksJson), { recursive: true });
+    const legacyScript = path.join(fakeHome, '.gemini/config/scripts/session-guard.py');
+    fs.mkdirSync(path.dirname(legacyScript), { recursive: true });
+    fs.writeFileSync(legacyScript, '# legacy python hook\n', 'utf8');
     fs.writeFileSync(
       hooksJson,
-      JSON.stringify({ hooks: { PreInvocation: [{ command: 'echo custom', timeout: 2 }] } }, null, 2)
+      JSON.stringify(
+        {
+          'custom-audit': {
+            enabled: true,
+            PreInvocation: [{ type: 'command', command: 'echo audit', timeout: 2 }],
+          },
+          hooks: {
+            PreInvocation: [
+              { command: 'echo custom', timeout: 2 },
+              { command: `python3 ${legacyScript}`, timeout: 5 },
+            ],
+          },
+        },
+        null,
+        2
+      )
     );
 
-    const inst = runHooks('install', { harness: 'antigravity', homeDir: fakeHome, quiet: true });
+    const inst = runHooks('install', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
     assert.equal(inst.ok, true);
+    assert.equal(inst.results[0].migratedLegacy, true);
+    assert.equal(fs.existsSync(legacyScript), false, 'legacy session-guard.py should be removed');
 
     const parsed = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
-    assert.equal(parsed.hooks.PreInvocation.length, 2);
+    // Unrelated top-level group and unrelated hooks entry preserved
+    assert.deepEqual(parsed['custom-audit'], {
+      enabled: true,
+      PreInvocation: [{ type: 'command', command: 'echo audit', timeout: 2 }],
+    });
+    assert.equal(parsed.hooks.PreInvocation.length, 1);
     assert.equal(parsed.hooks.PreInvocation[0].command, 'echo custom');
-    assert.match(parsed.hooks.PreInvocation[1].command, /session-guard\.py/);
 
-    const chk = runHooks('check', { harness: 'antigravity', homeDir: fakeHome, quiet: true });
+    // Named session-guard group registered with explicit type and quoted path (spaces safe)
+    assert.equal(parsed['session-guard'].PreInvocation.length, 1);
+    const sgEntry = parsed['session-guard'].PreInvocation[0];
+    assert.equal(sgEntry.type, 'command');
+    assert.equal(sgEntry.timeout, 5);
+    assert.match(sgEntry.command, /^node ".*session-guard\.mjs"$/);
+
+    const chk = runHooks('check', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
     assert.equal(chk.ok, true);
 
-    const uninst = runHooks('uninstall', { harness: 'antigravity', homeDir: fakeHome, quiet: true });
+    // Non-interactive PATH fallback pins process.execPath and emits warning
+    const fallbackInst = runHooks('install', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => false,
+      quiet: true,
+    });
+    assert.equal(fallbackInst.ok, true);
+    assert.equal(fallbackInst.results[0].warnings.length, 1);
+    const parsedFallback = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
+    assert.ok(parsedFallback['session-guard'].PreInvocation[0].command.includes(process.execPath));
+
+    const uninst = runHooks('uninstall', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
     assert.equal(uninst.ok, true);
     const after = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
+    assert.equal(after['session-guard'], undefined);
+    assert.deepEqual(after['custom-audit'], {
+      enabled: true,
+      PreInvocation: [{ type: 'command', command: 'echo audit', timeout: 2 }],
+    });
     assert.equal(after.hooks.PreInvocation.length, 1);
     assert.equal(after.hooks.PreInvocation[0].command, 'echo custom');
   } finally {

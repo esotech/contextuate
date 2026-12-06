@@ -25,7 +25,7 @@ Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude C
 
 ## 3-Minute Quickstart
 
-Requires **Node.js >= 26 LTS** (and **Python 3.10+** for `session-guard.py`).
+Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required).
 
 ```bash
 # Install globally
@@ -63,7 +63,7 @@ Install only what each harness on your machine supports:
 # Inspect detected harnesses
 contextuate hooks status
 
-# Install Antigravity PreInvocation session-guard.py (stale-cache hard stop + inline nudge)
+# Install Antigravity PreInvocation session-guard.mjs (stale-cache hard stop + inline nudge)
 contextuate hooks install --harness antigravity
 contextuate hooks check --harness antigravity
 ```
@@ -80,7 +80,7 @@ contextuate/
 │   ├── PROMPT-CACHING.md            # Static prefix rules, reload tiers, empirical LRU cache curve
 │   └── MULTI-ROOT.md                # Hub-and-spoke placement & 2-pattern resources[0] rule
 ├── harnesses/                       # Segregated per-harness standards, hooks & orchestrators
-│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.py}, skills/gemini-orchestrator/
+│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.mjs}, skills/gemini-orchestrator/
 │   ├── claude/                      # STANDARD.md (incl. Projects @AGENTS.md shim), hooks/, skills/claude-orchestrator/
 │   └── codex/                       # STANDARD.md, skills/codex-orchestrator/
 ├── skills/
@@ -93,7 +93,7 @@ contextuate/
 │   ├── index-repo.mjs               # < 1s .cache/codebase_index.md (<= 8 KB) + git hooks
 │   └── hooks.mjs                    # Per-harness hook install / check / uninstall / status
 ├── docs/                            # GitHub Pages -> https://contextuate.md/
-└── tests/                           # Node + Python unit tests & strict public-boundary leak gate
+└── tests/                           # Zero-dependency Node 26 unit tests & strict public-boundary leak gate
 ```
 
 ---
@@ -101,7 +101,7 @@ contextuate/
 ## Running Tests
 
 ```bash
-npm test                 # Node CLI + public-boundary tests + Python session-guard tests
+npm test                 # Node CLI, session-guard hook, and public-boundary tests
 npm run check:budgets    # Validate this repository against its own v3 budgets
 npm run debt:sweep       # Run debt-sweep against this repository
 ```
