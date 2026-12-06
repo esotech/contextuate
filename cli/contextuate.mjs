@@ -7,9 +7,11 @@ import { parseBudgetArgs, printBudgetHelp, runCheckBudgets } from './check-budge
 import { parseDebtArgs, printDebtHelp, runDebtSweep } from './debt-sweep.mjs';
 import { parseIndexArgs, printIndexHelp, runIndexRepo } from './index-repo.mjs';
 import { parseHooksArgs, printHooksHelp, runHooks } from './hooks.mjs';
+import { maybeCheckForUpdate } from './update-check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+const pkgRoot = path.resolve(__dirname, '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
 
 function printMainHelp() {
   console.log(`contextuate v${pkg.version} — Deterministic AI context checks, hooks, and harness adapters
@@ -25,13 +27,15 @@ Commands:
   hooks          Install, check, or uninstall per-harness lifecycle hooks (--harness <name>)
 
 Options:
-  -v, --version  Print version
-  -h, --help     Show this help
+  --no-update-check  Skip the once-per-version update check for this invocation
+  -v, --version      Print version
+  -h, --help         Show this help
 
 Run "contextuate <command> --help" for command-specific options.`);
 }
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const args = rawArgs.filter((arg) => arg !== '--no-update-check');
 const cmd = args[0];
 
 if (!cmd || cmd === '-h' || cmd === '--help') {
@@ -45,61 +49,62 @@ if (cmd === '-v' || cmd === '--version') {
 }
 
 const rest = args.slice(1);
+let exitCode = 0;
 
 try {
   if (cmd === 'link-agents') {
     const parsed = parseLinkArgs(rest);
     if (parsed.help) {
       printLinkHelp();
-      process.exit(0);
+    } else {
+      const res = runLinkAgents(parsed.repo, parsed);
+      exitCode = res.ok ? 0 : 1;
     }
-    const res = runLinkAgents(parsed.repo, parsed);
-    process.exit(res.ok ? 0 : 1);
-  }
-
-  if (cmd === 'check-budgets') {
+  } else if (cmd === 'check-budgets') {
     const parsed = parseBudgetArgs(rest);
     if (parsed.help) {
       printBudgetHelp();
-      process.exit(0);
+    } else {
+      const res = runCheckBudgets(parsed.repo, parsed);
+      exitCode = res.ok ? 0 : 1;
     }
-    const res = runCheckBudgets(parsed.repo, parsed);
-    process.exit(res.ok ? 0 : 1);
-  }
-
-  if (cmd === 'debt-sweep') {
+  } else if (cmd === 'debt-sweep') {
     const parsed = parseDebtArgs(rest);
     if (parsed.help) {
       printDebtHelp();
-      process.exit(0);
+    } else {
+      const res = runDebtSweep(parsed.repo, parsed);
+      exitCode = res.ok ? 0 : 1;
     }
-    const res = runDebtSweep(parsed.repo, parsed);
-    process.exit(res.ok ? 0 : 1);
-  }
-
-  if (cmd === 'index-repo') {
+  } else if (cmd === 'index-repo') {
     const parsed = parseIndexArgs(rest);
     if (parsed.help) {
       printIndexHelp();
-      process.exit(0);
+    } else {
+      const res = runIndexRepo(parsed.repo, parsed);
+      exitCode = res.ok ? 0 : 1;
     }
-    const res = runIndexRepo(parsed.repo, parsed);
-    process.exit(res.ok ? 0 : 1);
-  }
-
-  if (cmd === 'hooks') {
+  } else if (cmd === 'hooks') {
     const parsed = parseHooksArgs(rest);
     if (parsed.help) {
       printHooksHelp();
-      process.exit(0);
+    } else {
+      const res = runHooks(parsed.action, parsed);
+      exitCode = res.ok ? 0 : 1;
     }
-    const res = runHooks(parsed.action, parsed);
-    process.exit(res.ok ? 0 : 1);
+  } else {
+    console.error(`Unknown command "${cmd}". Run "contextuate --help" for usage.`);
+    exitCode = 1;
   }
-
-  console.error(`Unknown command "${cmd}". Run "contextuate --help" for usage.`);
-  process.exit(1);
 } catch (err) {
   console.error(`contextuate ${cmd} error: ${err.message}`);
-  process.exit(1);
+  exitCode = 1;
 }
+
+await maybeCheckForUpdate({
+  currentVersion: pkg.version,
+  command: cmd,
+  argv: rawArgs,
+  pkgRoot,
+});
+process.exit(exitCode);
