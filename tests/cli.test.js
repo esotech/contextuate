@@ -275,6 +275,77 @@ test('index-repo generates <= 8 KB codebase_index.md, updates .ignore, and insta
   }
 });
 
+test('index-repo extracts multi-language helpers/duplicates, indexes untracked files, and progressively compacts <= 8 KB', () => {
+  const tmp = makeTempDir('ctx-index-v31-');
+  try {
+    initGitRepo(tmp);
+    writeFile(tmp, '.gitignore', '.cache/\nignored_dir/\n');
+    writeFile(tmp, 'src/service.php', "<?php\nclass BillingService {\n  public function computeInvoiceTotal() {}\n  public function init() {}\n}\n");
+    writeFile(tmp, 'src/view.jsx', 'export const renderBadge = () => null;\nexport function computeInvoiceTotal() {}\nexport function render() {}\n');
+    writeFile(tmp, 'src/helpers.ts', 'export interface AuthContract {}\nexport const verifySignature = (s: string) => s;\n');
+    writeFile(tmp, 'pkg/worker.go', 'package worker\ntype QueueWorker struct{}\nfunc DispatchJob() {}\n');
+    writeFile(tmp, 'crates/core.rs', 'pub struct TokenBucket;\npub fn refill_tokens() {}\n');
+    writeFile(tmp, 'py/tasks.py', 'class RetryPolicy:\n    def schedule_backoff(self):\n        pass\n');
+
+    execFileSync('git', ['add', '.'], { cwd: tmp });
+    execFileSync('git', ['commit', '-q', '-m', 'multi-lang'], { cwd: tmp });
+
+    // Brand-new untracked non-ignored file must appear before git add; ignored_dir must not
+    writeFile(tmp, 'src/fresh_untracked.ts', 'export const buildFreshPayload = () => ({});\n');
+    writeFile(tmp, 'ignored_dir/secret_ignored.ts', 'export const shouldStayHidden = () => null;\n');
+
+    const res = runIndexRepo(tmp, { quiet: true });
+    assert.equal(res.ok, true);
+    const md = fs.readFileSync(path.join(tmp, '.cache/codebase_index.md'), 'utf8');
+    assert.match(md, /computeInvoiceTotal/);
+    assert.match(md, /renderBadge/);
+    assert.match(md, /verifySignature/);
+    assert.match(md, /DispatchJob/);
+    assert.match(md, /refill_tokens/);
+    assert.match(md, /schedule_backoff/);
+    assert.match(md, /buildFreshPayload/);
+    assert.equal(md.includes('shouldStayHidden'), false);
+    // Non-trivial duplicate function with <file:line>; trivial lifecycle init/render excluded from duplicate radar
+    assert.match(md, /`computeInvoiceTotal`: src\/service\.php:3, src\/view\.jsx:2/);
+    assert.equal(/`init`:/.test(md), false);
+    assert.equal(/`render`:/.test(md), false);
+
+    // Budget enforcement preserves Sections 3 & 4 headers under heavy file load (> 8 KB unfiltered)
+    const heavy = makeTempDir('ctx-index-heavy-');
+    try {
+      initGitRepo(heavy);
+      for (let d = 0; d < 28; d++) {
+        writeFile(
+          heavy,
+          `module_group_with_very_long_directory_prefix_${String(d).padStart(2, '0')}/subcomponent_${d}/long_service_implementation_${d}.ts`,
+          [
+            `export function veryDescriptiveHelperAlpha_${d}() {}`,
+            `export function veryDescriptiveHelperBeta_${d}() {}`,
+            `export function veryDescriptiveHelperGamma_${d}() {}`,
+            `export function veryDescriptiveHelperDelta_${d}() {}`,
+            `export function veryDescriptiveHelperEpsilon_${d}() {}`,
+            `export function sharedHelperAcrossModules() {}`,
+          ].join('\n')
+        );
+      }
+      execFileSync('git', ['add', '.'], { cwd: heavy });
+      execFileSync('git', ['commit', '-q', '-m', 'heavy'], { cwd: heavy });
+
+      const heavyRes = runIndexRepo(heavy, { quiet: true });
+      assert.equal(heavyRes.ok, true);
+      assert.ok(heavyRes.bytes <= 8192, `Expected <= 8192 bytes, got ${heavyRes.bytes}`);
+      const heavyMd = fs.readFileSync(path.join(heavy, '.cache/codebase_index.md'), 'utf8');
+      assert.match(heavyMd, /^## 3\. Shared Helpers/m);
+      assert.match(heavyMd, /^## 4\. Duplicate Symbol Radar/m);
+      assert.match(heavyMd, /sharedHelperAcrossModules/);
+    } finally {
+      fs.rmSync(heavy, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('link-agents win32 copy-mode prunes orphaned generated agent copies and keeps manual files', () => {
   const tmp = makeTempDir('ctx-win-prune-');
   try {

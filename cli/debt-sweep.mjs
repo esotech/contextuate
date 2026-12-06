@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const SRC_EXT = new Set([
-  '.ts', '.tsx', '.js', '.mjs', '.cjs', '.vue', '.swift', '.rs', '.py', '.go', '.sh',
+  '.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.vue', '.php', '.swift', '.rs', '.py', '.go', '.sh',
 ]);
 const IGNORE_SEG = new Set([
   'node_modules', 'dist', 'build', '.build', 'releases', 'vendor', 'fixtures', '.cache',

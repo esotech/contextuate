@@ -9,18 +9,75 @@ const CLI_ENTRY = path.resolve(__dirname, 'contextuate.mjs');
 
 const MAX_INDEX_BYTES = 8 * 1024; // 8 KB hard cap
 const SRC_EXT = new Set([
-  '.ts', '.tsx', '.js', '.mjs', '.cjs', '.vue', '.swift', '.rs', '.py', '.go', '.sh',
+  '.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.vue', '.php', '.swift', '.rs', '.py', '.go', '.sh',
 ]);
 const IGNORE_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', '.build', 'vendor', '.cache', '__pycache__',
 ]);
-const TYPE_RE =
-  /^(?:export\s+)?(?:public\s+|internal\s+|final\s+)*(?:class|struct|actor|enum|interface|protocol)\s+([A-Z][A-Za-z0-9_]{2,})/;
-const EXPORT_FN_RE =
-  /^(?:export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)|def\s+([a-z][A-Za-z0-9_]*)\s*\()/;
 const IGNORED_SYMBOLS = new Set([
-  'CodingKeys', 'Error', 'State', 'Action', 'Props', 'Kind',
+  'main', 'init', 'setup', 'teardown', 'cleanup', 'reset', 'clear', 'render',
+  'update', 'create', 'destroy', 'close', 'open', 'start', 'stop', 'run',
+  'parse', 'help', 'default', 'constructor', '__construct', '__destruct',
+  '__tostring', 'codingkeys', 'legacycodingkeys', 'error', 'state', 'action',
+  'props', 'kind',
 ]);
+
+const JS_LIKE_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.vue']);
+const COMPACTION_TIERS = [
+  { maxDirs: 30, maxEntrypoints: 30, maxHelperFiles: 30, maxHelpersPerFile: 6, maxDups: 20, maxDupLocs: 6 },
+  { maxDirs: 20, maxEntrypoints: 20, maxHelperFiles: 22, maxHelpersPerFile: 5, maxDups: 15, maxDupLocs: 4 },
+  { maxDirs: 15, maxEntrypoints: 12, maxHelperFiles: 15, maxHelpersPerFile: 4, maxDups: 10, maxDupLocs: 3 },
+  { maxDirs: 10, maxEntrypoints: 8, maxHelperFiles: 10, maxHelpersPerFile: 3, maxDups: 6, maxDupLocs: 2 },
+  { maxDirs: 6, maxEntrypoints: 5, maxHelperFiles: 6, maxHelpersPerFile: 2, maxDups: 4, maxDupLocs: 2 },
+  { maxDirs: 4, maxEntrypoints: 3, maxHelperFiles: 3, maxHelpersPerFile: 2, maxDups: 2, maxDupLocs: 2 },
+];
+
+const EXTRACTORS = {
+  js: {
+    typeRe: /^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?(?:class|interface|type|enum)\s+([A-Z][A-Za-z0-9_]{2,})\b/,
+    fnRe: /^\s*export\s+(?:(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*[<(]|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=)/,
+  },
+  '.py': {
+    typeRe: /^\s*class\s+([A-Z][A-Za-z0-9_]{2,})\b/,
+    fnRe: /^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/,
+  },
+  '.php': {
+    typeRe: /^\s*(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+([A-Z][A-Za-z0-9_]{2,})\b/,
+    fnRe: /^\s*(?:(?:public|protected|private|static|abstract|final)\s+)*function\s+&?([A-Za-z_][A-Za-z0-9_]*)\s*\(/,
+  },
+  '.go': {
+    typeRe: /^\s*type\s+([A-Z][A-Za-z0-9_]{2,})\s+(?:struct|interface)\b/,
+    fnRe: /^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(/,
+  },
+  '.rs': {
+    typeRe: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type)\s+([A-Z][A-Za-z0-9_]{2,})\b/,
+    fnRe: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|unsafe\s+|const\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/,
+  },
+  '.swift': {
+    typeRe: /^\s*(?:(?:public|internal|private|fileprivate|open|final)\s+)*(?:class|struct|actor|enum|protocol)\s+([A-Z][A-Za-z0-9_]{2,})\b/,
+    fnRe: /^\s*(?:(?:public|internal|private|fileprivate|open|static|class|mutating)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/,
+  },
+  '.sh': {
+    typeRe: null,
+    fnRe: /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s*\(\))?\s*\{|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{)/,
+  },
+};
+
+function extractSymbolsFromLine(line, ext) {
+  const spec = JS_LIKE_EXT.has(ext) ? EXTRACTORS.js : EXTRACTORS[ext];
+  if (!spec) return { typeName: null, fnName: null };
+  let typeName = null;
+  let fnName = null;
+  if (spec.typeRe) {
+    const tm = line.match(spec.typeRe);
+    if (tm) typeName = tm[1];
+  }
+  if (spec.fnRe) {
+    const fm = line.match(spec.fnRe);
+    if (fm) fnName = fm[1] || fm[2] || null;
+  }
+  return { typeName, fnName };
+}
 
 function walkFiles(dir, base = dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -37,14 +94,90 @@ function walkFiles(dir, base = dir, out = []) {
 
 function getRepoFiles(repo) {
   try {
-    const out = execFileSync('git', ['-C', repo, 'ls-files'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const tracked = out.split('\n').map((s) => s.trim()).filter(Boolean);
-    if (tracked.length > 0) return tracked;
+    const out = execFileSync(
+      'git',
+      ['-C', repo, 'ls-files', '--cached', '--others', '--exclude-standard'],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
+    const listed = [
+      ...new Set(
+        out
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      ),
+    ]
+      .filter((rel) => {
+        const parts = rel.split(/[\\/]/);
+        if (parts.some((p) => IGNORE_DIRS.has(p))) return false;
+        return fs.existsSync(path.join(repo, rel));
+      })
+      .sort();
+    if (listed.length > 0) return listed;
   } catch {}
   return walkFiles(repo).sort();
+}
+
+function renderMarkdownTier({ repoName, fileCount, sortedDirs, entrypoints, helpers, dupSymbols }, tier) {
+  const { maxDirs, maxEntrypoints, maxHelperFiles, maxHelpersPerFile, maxDups, maxDupLocs } = tier;
+  const shownDirs = sortedDirs.slice(0, maxDirs);
+  const shownEntries = entrypoints.slice(0, maxEntrypoints);
+  const shownHelpers = helpers.slice(0, maxHelperFiles);
+  const shownDups = dupSymbols.slice(0, maxDups);
+
+  const sections = [
+    `# Codebase Index: ${repoName}`,
+    '',
+    `> Auto-generated by \`contextuate index-repo\` (${fileCount} files, bounded <= 8 KB). Do not commit.`,
+    '',
+    '## 1. Directory Map',
+    '',
+    ...shownDirs.map(([dir, count]) => `- \`${dir}\` (${count} files)`),
+    ...(sortedDirs.length > shownDirs.length ? [`- _(+${sortedDirs.length - shownDirs.length} more dirs)_`] : []),
+    '',
+    '## 2. Key Entrypoints & Contracts',
+    '',
+    ...shownEntries.map((rel) => `- \`${rel}\``),
+    ...(entrypoints.length > shownEntries.length
+      ? [`- _(+${entrypoints.length - shownEntries.length} more entrypoints)_`]
+      : []),
+    '',
+    '## 3. Shared Helpers & Exported Functions',
+    '',
+    ...(shownHelpers.length > 0
+      ? [
+          ...shownHelpers.map((h) => {
+            const names = h.names.slice(0, maxHelpersPerFile);
+            const extra = h.names.length > names.length ? `, +${h.names.length - names.length}` : '';
+            return `- \`${h.rel}\`: ${names.map((n) => `\`${n}\``).join(', ')}${extra}`;
+          }),
+          ...(helpers.length > shownHelpers.length
+            ? [`- _(+${helpers.length - shownHelpers.length} more files)_`]
+            : []),
+        ]
+      : ['- (none detected)']),
+    '',
+    '## 4. Duplicate Symbol Radar',
+    '',
+    ...(shownDups.length > 0
+      ? [
+          ...shownDups.map((d) => {
+            const locs = d.locs.slice(0, maxDupLocs);
+            const extra = d.locs.length > locs.length ? `, +${d.locs.length - locs.length} more` : '';
+            return `- \`${d.name}\`: ${locs.join(', ')}${extra}`;
+          }),
+          ...(dupSymbols.length > shownDups.length
+            ? [`- _(+${dupSymbols.length - shownDups.length} more duplicate symbols)_`]
+            : []),
+        ]
+      : ['- (zero duplicate top-level symbols detected)']),
+    '',
+  ];
+
+  return sections.join('\n');
 }
 
 function buildIndexMarkdown(repo, files) {
@@ -85,59 +218,52 @@ function buildIndexMarkdown(repo, files) {
     const text = fs.readFileSync(full, 'utf8');
     const lines = text.split('\n');
     const exportedNames = [];
-    for (const line of lines) {
-      const tm = line.match(TYPE_RE);
-      if (tm && !IGNORED_SYMBOLS.has(tm[1])) {
-        if (!symbols.has(tm[1])) symbols.set(tm[1], new Set());
-        symbols.get(tm[1]).add(rel);
+    for (let i = 0; i < lines.length; i++) {
+      const ln = i + 1;
+      const { typeName, fnName } = extractSymbolsFromLine(lines[i], ext);
+      if (typeName && !IGNORED_SYMBOLS.has(typeName.toLowerCase())) {
+        if (!symbols.has(typeName)) symbols.set(typeName, new Map());
+        const fileMap = symbols.get(typeName);
+        if (!fileMap.has(rel)) fileMap.set(rel, ln);
       }
-      const fm = line.match(EXPORT_FN_RE);
-      if (fm) {
-        const name = fm[1] || fm[2];
-        if (name && !name.startsWith('_')) exportedNames.push(name);
+      if (fnName && !fnName.startsWith('_')) {
+        exportedNames.push(fnName);
+        if (fnName.length >= 4 && !IGNORED_SYMBOLS.has(fnName.toLowerCase())) {
+          if (!symbols.has(fnName)) symbols.set(fnName, new Map());
+          const fileMap = symbols.get(fnName);
+          if (!fileMap.has(rel)) fileMap.set(rel, ln);
+        }
       }
     }
     if (exportedNames.length > 0) {
-      helpers.push({ rel, names: [...new Set(exportedNames)].slice(0, 6) });
+      helpers.push({ rel, names: [...new Set(exportedNames)] });
     }
   }
 
+  const sortedDirs = [...topDirs.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   const dupSymbols = [...symbols.entries()]
-    .filter(([, set]) => set.size > 1)
-    .map(([name, set]) => ({ name, files: [...set].sort() }))
+    .filter(([, fileMap]) => fileMap.size > 1)
+    .map(([name, fileMap]) => ({
+      name,
+      locs: [...fileMap.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([file, line]) => `${file}:${line}`),
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const sections = [
-    `# Codebase Index: ${repoName}`,
-    '',
-    `> Auto-generated by \`contextuate index-repo\` (${files.length} files, bounded <= 8 KB). Do not commit.`,
-    '',
-    '## 1. Directory Map',
-    '',
-    ...[...topDirs.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(0, 30)
-      .map(([dir, count]) => `- \`${dir}\` (${count} files)`),
-    '',
-    '## 2. Key Entrypoints & Contracts',
-    '',
-    ...entrypoints.slice(0, 30).map((rel) => `- \`${rel}\``),
-    '',
-    '## 3. Shared Helpers & Exported Functions',
-    '',
-    ...(helpers.length > 0
-      ? helpers.slice(0, 30).map((h) => `- \`${h.rel}\`: ${h.names.map((n) => `\`${n}\``).join(', ')}`)
-      : ['- (none detected)']),
-    '',
-    '## 4. Duplicate Symbol Radar',
-    '',
-    ...(dupSymbols.length > 0
-      ? dupSymbols.slice(0, 20).map((d) => `- \`${d.name}\`: ${d.files.join(', ')}`)
-      : ['- (zero duplicate top-level symbols detected)']),
-    '',
-  ];
+  const payload = {
+    repoName,
+    fileCount: files.length,
+    sortedDirs,
+    entrypoints,
+    helpers,
+    dupSymbols,
+  };
 
-  let md = sections.join('\n');
+  let md = renderMarkdownTier(payload, COMPACTION_TIERS[0]);
+  for (let i = 1; i < COMPACTION_TIERS.length && Buffer.byteLength(md, 'utf8') > MAX_INDEX_BYTES; i++) {
+    md = renderMarkdownTier(payload, COMPACTION_TIERS[i]);
+  }
   if (Buffer.byteLength(md, 'utf8') > MAX_INDEX_BYTES) {
     const suffix = '\n\n_(truncated to stay within 8 KB Contextuate v3 budget)_\n';
     const maxBody = MAX_INDEX_BYTES - Buffer.byteLength(suffix, 'utf8');
