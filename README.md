@@ -25,7 +25,7 @@ Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude C
 
 ## 3-Minute Quickstart
 
-Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required).
+Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required). Installing `@esotech/contextuate` provides both `contextuate` and the short CLI alias **`ctxu8`**.
 
 ```bash
 # Install globally
@@ -72,6 +72,13 @@ contextuate agy restart          # Detached stop + start (reloads sidebar/projec
 contextuate agy update           # Detached stop + `agy update` + start
 contextuate agy status           # Read-only daemon, PID, lock, and log status
 contextuate agy logs 30          # Tail recent restart logs
+
+# Surface-safe Antigravity ConversationService CLI (also available via `ctxu8`)
+ctxu8 agy conversation models    # List live models and thinking levels from `agy models`
+ctxu8 agy conversation find "my thread" --json
+ctxu8 agy conversation create --title "New Task" --model neon --thinking medium --prompt "..."
+ctxu8 agy conversation archive <uuid-or-query>
+ctxu8 agy conversation delete <uuid-or-query> --confirm <token>
 ```
 
 ---

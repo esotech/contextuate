@@ -19,6 +19,7 @@ function printMainHelp() {
 
 Usage:
   contextuate <command> [options]
+  ctxu8 <command> [options]          (short CLI alias)
 
 Commands:
   link-agents    Project .agents/{skills,agents} into harness-specific paths (bans tools:)

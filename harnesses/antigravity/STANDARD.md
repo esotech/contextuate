@@ -28,11 +28,19 @@ Antigravity surfaces (IDE, CLI) share `~/.gemini/config/` for global rules, scri
 - **Zero-token inline UI banner:** Returning `{"injectSteps": [{"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": "..."}}}]}` renders an inline warning to the human without adding a single token to the model prompt or mutating the KV cache.
 - **Install:** `contextuate hooks install --harness antigravity` (verify with `contextuate hooks check --harness antigravity`, remove with `contextuate hooks uninstall --harness antigravity`).
 
-## 5. Detached Remote Control Daemon Restart & Update (`contextuate agy`)
+## 5. Detached Remote Control Daemon Restart & Update (`contextuate agy` / `ctxu8 agy`)
 
-Running `agy remote-control stop` directly inside an active Remote Control turn terminates the daemon hosting the shell before `agy update` or `agy remote-control start` can execute. Use the detached Node.js commands instead:
+Running `agy remote-control stop` directly inside an active Remote Control turn terminates the daemon hosting the shell before `agy update` or `agy remote-control start` can execute. Use the detached Node.js commands instead (available via `contextuate` or short alias `ctxu8`):
 
-- `contextuate agy restart` — Detached `stop -> start` (reloads edited `~/.gemini/config/projects/*.json` or MCP configs without updating `agy`).
-- `contextuate agy update` — Detached `stop -> agy update -> start`.
-- `contextuate agy status` / `contextuate agy logs [N]` — Read-only daemon health, lock state, and restart log inspection.
+- `ctxu8 agy restart` — Detached `stop -> start` (reloads edited `~/.gemini/config/projects/*.json` or MCP configs without updating `agy`).
+- `ctxu8 agy update` — Detached `stop -> agy update -> start`.
+- `ctxu8 agy status` / `ctxu8 agy logs [N]` — Read-only daemon health, lock state, and restart log inspection.
 - **OS isolation:** Uses a transient `systemd-run --user` unit on Linux, a transient `launchctl bootstrap gui/<uid>` LaunchAgent on macOS (escaping `com.google.antigravity-cli-daemon`'s job group), and detached `child_process.spawn` elsewhere.
+
+## 6. Surface-Safe Conversation Management (`ctxu8 agy conversation`)
+
+Antigravity surfaces maintain separate local conversation stores (`~/.gemini/antigravity/` for the desktop app vs. `~/.gemini/antigravity-cli/` for `agy` CLI and Remote Control web). All `ctxu8 agy conversation` subcommands (`models`, `list`, `find`, `get`, `create`, `update`, `archive`, `unarchive`, `delete`, `copy`) call the calling session's `$ANTIGRAVITY_LS_ADDRESS` `ConversationService`, keeping sessions on the active surface without cross-surface orphaning:
+
+- **Model + thinking resolution:** `create` and `copy` resolve `--model` + `--thinking` (`--effort`) dynamically against `agy models` and default to `gemini-4-neon-medium` (or `$AGY_DEFAULT_MODEL`).
+- **Delete confirmation nonce:** `delete` requires a single-use, 5-minute `--confirm <token>` issued by `find` or an unconfirmed `delete` preview (stored mode `0600` in `~/.cache/antigravity/conversation-confirm.json`).
+- **Antigravity-only skills:** `harnesses/antigravity/skills/ctxu8-agy-conversations/` and `harnesses/antigravity/skills/ctxu8-agy-daemon/`.
