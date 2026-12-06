@@ -1,6 +1,6 @@
 {
   "name": "@esotech/contextuate",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "Deterministic lifecycle hooks, context budget checks, prompt-cache optimization, and modular per-harness adapters for AI coding assistants.",
   "type": "module",
   "engines": {
@@ -14,7 +14,8 @@
     "./cli/check-budgets": "./cli/check-budgets.mjs",
     "./cli/debt-sweep": "./cli/debt-sweep.mjs",
     "./cli/index-repo": "./cli/index-repo.mjs",
-    "./cli/hooks": "./cli/hooks.mjs"
+    "./cli/hooks": "./cli/hooks.mjs",
+    "./cli/update-check": "./cli/update-check.mjs"
   },
   "files": [
     "cli",

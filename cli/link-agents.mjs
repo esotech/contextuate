@@ -54,7 +54,9 @@ export function runLinkAgents(repoDir = '.', options = {}) {
     const absTarget = path.resolve(path.dirname(linkFull), relTarget);
 
     if (isWin && !isDir) {
-      const want = fs.readFileSync(absTarget, 'utf8');
+      const raw = fs.readFileSync(absTarget, 'utf8');
+      const marker = `<!-- ${GEN_TAG} from ${relTarget} -->`;
+      const want = raw.includes(GEN_TAG) ? raw : `${raw.trimEnd()}\n\n${marker}\n`;
       let cur = null;
       try {
         cur = fs.readFileSync(linkFull, 'utf8');
@@ -127,6 +129,34 @@ export function runLinkAgents(repoDir = '.', options = {}) {
       if (check) {
         drift.push(relP);
         log(`stale: ${relP} (dangling)`);
+        continue;
+      }
+      fs.unlinkSync(p);
+      log(`removed: ${relP}`);
+    }
+  }
+
+  function pruneWin32AgentCopies(relDir, validAgentIds) {
+    const dirFull = path.join(repo, relDir);
+    if (!fs.existsSync(dirFull)) return;
+    for (const name of fs.readdirSync(dirFull).sort()) {
+      if (!name.endsWith('.md')) continue;
+      const p = path.join(dirFull, name);
+      let st;
+      try {
+        st = fs.lstatSync(p);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const id = name.slice(0, -3);
+      if (validAgentIds.includes(id)) continue;
+      const txt = fs.readFileSync(p, 'utf8');
+      if (!txt.includes(GEN_TAG)) continue;
+      const relP = path.posix.join(relDir, name);
+      if (check) {
+        drift.push(relP);
+        log(`stale: ${relP} (no source)`);
         continue;
       }
       fs.unlinkSync(p);
@@ -279,6 +309,9 @@ export function runLinkAgents(repoDir = '.', options = {}) {
 
   for (const h of symlinkHarnesses) {
     pruneLinks(`${h}/agents`, (t) => t.startsWith('../../.agents/agents/'));
+    if (isWin) {
+      pruneWin32AgentCopies(`${h}/agents`, agentIds);
+    }
   }
 
   const wrapperTargets = [];
