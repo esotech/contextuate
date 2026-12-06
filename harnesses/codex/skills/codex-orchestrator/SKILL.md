@@ -32,6 +32,7 @@ Vendor-neutral Codex CLI orchestration balancing **zero regressions**, strict **
 2. **No Silent Workarounds:** Surface every temporary shim in closeout, link a tracking issue, and tag approved temporary ones `WORKAROUND(org/repo#N): ...`.
 3. **After editing:** Run `contextuate debt-sweep --diff` and run a `read-only` Diff Critic review over `git diff` + the Regression Fence.
 
-## 4. Concise Handoffs
+## 4. Concise Handoffs & Session Launch Spec
 
 - Persist long plans or audit reports to disk; return a 5–10 line summary with file paths, verification results, and open blockers.
+- **Session Launch Spec:** Whenever suggesting a prompt for a new session or Clean Switch handoff, always prefix it with: **Project**, **Model & `reasoning_effort`**, **Mode & Sandbox** (`Solo` / `Plan` / bounded parallel roles + `sandbox_mode`), and a 1-line rationale.

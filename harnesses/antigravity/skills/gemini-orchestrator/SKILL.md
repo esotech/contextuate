@@ -35,6 +35,7 @@ Vendor-neutral Antigravity / Gemini orchestration balancing **zero regressions**
 2. **No Silent Workarounds:** Never ship unflagged shims or shortcuts. Surface every workaround in closeout, link a tracking issue, and tag approved temporary ones `WORKAROUND(org/repo#N): ...`.
 3. **After editing:** Run `contextuate debt-sweep --diff` and run a lightweight read-only critic pass reviewing **only `git diff` + the Regression Fence**.
 
-## 4. Artifact-First Handoffs
+## 4. Artifact-First Handoffs & Session Launch Spec
 
 - Write detailed plans, audits, and verification logs to disk artifacts; return a concise 5–10 line summary, clickable file links, and open decisions/blockers.
+- **Session Launch Spec:** Whenever suggesting a prompt for a new session or Clean Switch handoff, always prefix it with: **Project**, **Model & Thinking Level** (e.g., `Gemini 4 Neon (Medium)` / `gemini-4-neon-medium`), **Mode & Features** (`Solo` / `Subagents` / `Orchestrator`, plus any slash workflow like `/plan`, `/grill-me`, `/teamwork`, `/boost`, `/goal`), and a 1-line rationale—then offer to launch it on confirmation via `ctxu8 agy conversation create` (see `ctxu8-agy-conversations`).
