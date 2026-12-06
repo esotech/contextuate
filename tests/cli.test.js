@@ -186,16 +186,52 @@ test('debt-sweep detects unlinked workarounds, tracked tags, long switches, mega
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: tmp });
 
     const res = runDebtSweep(tmp, { strict: true, quiet: true });
-    assert.equal(res.ok, false); // strict fails on unlinked TODO
+    assert.equal(res.ok, false); // strict fails when an unlinked marker is present
     assert.equal(res.unlinkedComments.length, 1);
     assert.equal(res.linkedWorkarounds.length, 1);
     assert.equal(res.longSwitches.length, 1);
     assert.equal(res.megaFiles.length, 1);
     assert.equal(res.dupSymbols.length, 1);
     assert.equal(res.dupSymbols[0].name, 'SharedModel');
+
+    // Clean prose comment ("shim for") must not trigger, while Allman switch & untracked --diff do
+    writeFile(tmp, 'src/clean.js', '// Optional 1-line CLAUDE.md shim for Projects workspaces\n');
+    writeFile(
+      tmp,
+      'src/allman.js',
+      [
+        'function allmanRoute(v)',
+        '{',
+        '  switch (v)',
+        '  {',
+        '    case 1: return 1;',
+        '    case 2: return 2;',
+        '    case 3: return 3;',
+        '    case 4: return 4;',
+        '    case 5: return 5;',
+        '    case 6: return 6;',
+        '    case 7: return 7;',
+        '    case 8: return 8;',
+        '  }',
+        '}',
+      ].join('\n')
+    );
+    writeFile(tmp, 'src/untracked_note.js', '// TODO: follow up on untracked file\nexport const u = 1;\n');
+    const diffRes = runDebtSweep(tmp, { diff: true, diffRef: 'HEAD', strict: true, quiet: true });
+    assert.equal(diffRes.ok, false);
+    assert.equal(diffRes.unlinkedComments.length, 1);
+    assert.match(diffRes.unlinkedComments[0], /src\/untracked_note\.js:1/);
+    assert.equal(diffRes.longSwitches.length, 1);
+    assert.match(diffRes.longSwitches[0], /src\/allman\.js:3 \(8 cases\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('debt-sweep --strict passes cleanly on contextuate repository itself', () => {
+  const selfSweep = runDebtSweep(REPO_ROOT, { strict: true, quiet: true });
+  assert.equal(selfSweep.ok, true, `Unexpected unlinked comments: ${selfSweep.unlinkedComments.join('; ')}`);
+  assert.equal(selfSweep.unlinkedComments.length, 0);
 });
 
 test('index-repo generates <= 8 KB codebase_index.md, updates .ignore, and installs git hooks', () => {
@@ -218,8 +254,62 @@ test('index-repo generates <= 8 KB codebase_index.md, updates .ignore, and insta
     assert.match(md, /helperOne/);
     assert.match(md, /DupType/);
     assert.match(fs.readFileSync(path.join(tmp, '.ignore'), 'utf8'), /^!\.cache\/$/m);
-    assert.ok(fs.existsSync(path.join(tmp, '.git/hooks/post-checkout')));
+    const postCheckout = path.join(tmp, '.git/hooks/post-checkout');
+    assert.ok(fs.existsSync(postCheckout));
     assert.ok(fs.existsSync(path.join(tmp, '.git/hooks/post-merge')));
+
+    // Verify post-checkout regenerates index even under minimal non-login PATH (no node/contextuate)
+    writeFile(tmp, 'src/util.mjs', 'export function helperOne() {}\nexport function helperTwo() {}\nexport class DupType {}\n');
+    execFileSync('git', ['add', 'src/util.mjs'], { cwd: tmp });
+    execFileSync('git', ['commit', '-q', '-m', 'add helperTwo'], { cwd: tmp });
+    fs.unlinkSync(path.join(tmp, '.cache/codebase_index.md'));
+    execFileSync('sh', [postCheckout, 'HEAD~1', 'HEAD', '1'], {
+      cwd: tmp,
+      env: { PATH: '/usr/bin:/bin' },
+      stdio: 'ignore',
+    });
+    const rebuilt = fs.readFileSync(path.join(tmp, '.cache/codebase_index.md'), 'utf8');
+    assert.match(rebuilt, /helperTwo/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('link-agents win32 copy-mode prunes orphaned generated agent copies and keeps manual files', () => {
+  const tmp = makeTempDir('ctx-win-prune-');
+  try {
+    writeFile(tmp, 'AGENTS.md', '# Win Test\n');
+    writeFile(
+      tmp,
+      '.agents/agents/reviewer.md',
+      '---\nname: reviewer\ndescription: Read-only reviewer.\ndisallowedTools: [Edit, Write]\n---\n\nReview only.\n'
+    );
+    writeFile(
+      tmp,
+      '.agents/agents/builder.md',
+      '---\nname: builder\ndescription: Code builder.\n---\n\nBuild cleanly.\n'
+    );
+
+    const initial = runLinkAgents(tmp, { platform: 'win32', harnesses: ['claude'], quiet: true });
+    assert.equal(initial.ok, true);
+    assert.ok(fs.existsSync(path.join(tmp, '.claude/agents/builder.md')));
+    assert.ok(fs.existsSync(path.join(tmp, '.claude/agents/reviewer.md')));
+
+    // Manual unmanaged agent file must remain untouched
+    writeFile(tmp, '.claude/agents/manual.md', '---\nname: manual\ndescription: User-authored.\n---\n\nCustom.\n');
+
+    // Remove canonical builder source -> check flags drift, apply removes only builder copy
+    fs.unlinkSync(path.join(tmp, '.agents/agents/builder.md'));
+    const driftRes = runLinkAgents(tmp, { platform: 'win32', harnesses: ['claude'], check: true, quiet: true });
+    assert.equal(driftRes.ok, false);
+    assert.ok(driftRes.drift.includes('.claude/agents/builder.md'));
+    assert.equal(driftRes.drift.includes('.claude/agents/manual.md'), false);
+
+    const pruned = runLinkAgents(tmp, { platform: 'win32', harnesses: ['claude'], quiet: true });
+    assert.equal(pruned.ok, true);
+    assert.equal(fs.existsSync(path.join(tmp, '.claude/agents/builder.md')), false);
+    assert.equal(fs.existsSync(path.join(tmp, '.claude/agents/reviewer.md')), true);
+    assert.equal(fs.existsSync(path.join(tmp, '.claude/agents/manual.md')), true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

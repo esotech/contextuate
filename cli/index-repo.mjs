@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI_ENTRY = path.resolve(__dirname, 'contextuate.mjs');
 
 const MAX_INDEX_BYTES = 8 * 1024; // 8 KB hard cap
 const SRC_EXT = new Set([
@@ -149,12 +152,23 @@ function buildIndexMarkdown(repo, files) {
 }
 
 const HOOK_MARKER = '# contextuate-index-repo-hook';
-const HOOK_SNIPPET = `
+
+function shSingleQuote(val) {
+  return `'${String(val).replace(/'/g, `'\\''`)}'`;
+}
+
+function buildHookSnippet() {
+  const nodeBin = process.platform === 'win32' ? process.execPath.replace(/\\/g, '/') : process.execPath;
+  const cliPath = process.platform === 'win32' ? CLI_ENTRY.replace(/\\/g, '/') : CLI_ENTRY;
+  return `
 ${HOOK_MARKER}
 if command -v contextuate >/dev/null 2>&1; then
   contextuate index-repo --quiet >/dev/null 2>&1 || true
+elif [ -x ${shSingleQuote(nodeBin)} ] && [ -f ${shSingleQuote(cliPath)} ]; then
+  ${shSingleQuote(nodeBin)} ${shSingleQuote(cliPath)} index-repo --quiet >/dev/null 2>&1 || true
 fi
 `;
+}
 
 function installGitHooks(repo) {
   const hooksDirRaw = execFileSync('git', ['-C', repo, 'rev-parse', '--git-path', 'hooks'], {
@@ -162,6 +176,7 @@ function installGitHooks(repo) {
   }).trim();
   const hooksDir = path.isAbsolute(hooksDirRaw) ? hooksDirRaw : path.resolve(repo, hooksDirRaw);
   fs.mkdirSync(hooksDir, { recursive: true });
+  const hookSnippet = buildHookSnippet();
 
   const installed = [];
   for (const hookName of ['post-checkout', 'post-merge']) {
@@ -173,9 +188,9 @@ function installGitHooks(repo) {
         installed.push({ hook: hookName, path: hookFile, status: 'unchanged' });
         continue;
       }
-      content = content.trimEnd() + '\n' + HOOK_SNIPPET;
+      content = content.trimEnd() + '\n' + hookSnippet;
     } else {
-      content = '#!/usr/bin/env sh\n' + HOOK_SNIPPET.trimStart();
+      content = '#!/usr/bin/env sh\n' + hookSnippet.trimStart();
     }
     fs.writeFileSync(hookFile, content, { encoding: 'utf8', mode: 0o755 });
     try {
