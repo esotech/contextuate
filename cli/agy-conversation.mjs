@@ -1,0 +1,992 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_PREFIX_RE = /^[0-9a-f]{6,32}$/i;
+const THINKING_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
+const THINKING_LABEL_RE = /\((low|medium|high|xhigh|max)\)\s*$/i;
+const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]|\r/g;
+const CONFIRM_TTL_MS = 5 * 60 * 1000;
+const MAX_CONFIRM_ENTRIES = 64;
+
+export function parseAgyModelsOutput(rawText) {
+  const cleaned = String(rawText || '').replace(ANSI_ESCAPE_RE, '');
+  const models = [];
+  for (const line of cleaned.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('Fetching')) continue;
+    const match = trimmed.match(/^([a-z0-9][a-z0-9._-]+)(?:\t+|\s{2,})(.+)$/i);
+    if (!match) continue;
+    const id = match[1].trim();
+    const label = match[2].trim();
+    const suffixMatch = id.match(THINKING_SUFFIX_RE);
+    const labelMatch = label.match(THINKING_LABEL_RE);
+    const thinking = (suffixMatch?.[1] || labelMatch?.[1] || '').toLowerCase() || null;
+    const baseId = suffixMatch ? id.slice(0, -suffixMatch[0].length) : id;
+    models.push({ id, label, baseId, thinking });
+  }
+  return models;
+}
+
+export function listAvailableModels({ agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
+  const out = execImpl(agyBin, ['models'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    timeout: 10000,
+    env,
+  });
+  return parseAgyModelsOutput(out);
+}
+
+export function resolveDefaultModel({ models = null, agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
+  const envDefault = (env.AGY_DEFAULT_MODEL || '').trim();
+  if (envDefault) return envDefault;
+
+  let catalog = models;
+  if (!catalog) {
+    try {
+      catalog = listAvailableModels({ agyBin, env, execImpl });
+    } catch {
+      catalog = [];
+    }
+  }
+
+  const exactNeonMedium = catalog.find((m) => m.id.toLowerCase() === 'gemini-4-neon-medium');
+  if (exactNeonMedium) return exactNeonMedium.id;
+
+  const anyNeonMedium = catalog.find(
+    (m) => m.id.toLowerCase().includes('neon') && m.thinking === 'medium',
+  );
+  if (anyNeonMedium) return anyNeonMedium.id;
+
+  const anyGeminiMedium = catalog.find(
+    (m) => m.id.toLowerCase().startsWith('gemini-') && m.thinking === 'medium',
+  );
+  if (anyGeminiMedium) return anyGeminiMedium.id;
+
+  return 'gemini-4-neon-medium';
+}
+
+export function resolveModelSpec(modelInput, thinkingInput = '', { models = null, agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
+  const rawModel = String(modelInput || '').trim();
+  const rawThinking = String(thinkingInput || '').trim().toLowerCase();
+  if (!rawModel && !rawThinking) return '';
+
+  const tierAliases = new Set(['flash_lite', 'flash', 'pro']);
+  if (!rawThinking && tierAliases.has(rawModel.toLowerCase())) {
+    return rawModel.toLowerCase();
+  }
+
+  let catalog = models;
+  if (!catalog) {
+    try {
+      catalog = listAvailableModels({ agyBin, env, execImpl });
+    } catch {
+      catalog = [];
+    }
+  }
+
+  if (!catalog.length) {
+    if (rawModel && rawThinking && !THINKING_SUFFIX_RE.test(rawModel)) {
+      return `${rawModel}-${rawThinking}`;
+    }
+    return rawModel;
+  }
+
+  const qModel = rawModel.toLowerCase();
+  // 1. Exact ID match (if no conflicting --thinking override)
+  const exact = catalog.find((m) => m.id.toLowerCase() === qModel);
+  if (exact && (!rawThinking || exact.thinking === rawThinking)) {
+    return exact.id;
+  }
+
+  // 2. If exact ID matched but caller supplied a different --thinking, swap baseId + thinking
+  if (exact && rawThinking) {
+    const swapped = catalog.find(
+      (m) => m.baseId.toLowerCase() === exact.baseId.toLowerCase() && m.thinking === rawThinking,
+    );
+    if (swapped) return swapped.id;
+  }
+
+  // 3. Match by baseId, substring of id, or substring of label + optional thinking filter
+  const candidates = catalog.filter((m) => {
+    const modelOk =
+      !qModel ||
+      m.id.toLowerCase() === qModel ||
+      m.baseId.toLowerCase() === qModel ||
+      m.id.toLowerCase().includes(qModel) ||
+      m.label.toLowerCase().includes(qModel);
+    const thinkingOk = !rawThinking || m.thinking === rawThinking;
+    return modelOk && thinkingOk;
+  });
+
+  if (candidates.length === 1) return candidates[0].id;
+  if (candidates.length > 1) {
+    // Prefer exact baseId match, then shortest id
+    const baseExact = candidates.find((m) => m.baseId.toLowerCase() === qModel);
+    if (baseExact) return baseExact.id;
+    candidates.sort((a, b) => a.id.length - b.id.length);
+    return candidates[0].id;
+  }
+
+  const available = catalog.map((m) => m.id).join(', ');
+  throw new Error(
+    `Could not resolve model "${rawModel}"${rawThinking ? ` with thinking "${rawThinking}"` : ''}. ` +
+      `Available models: ${available}`,
+  );
+}
+
+export function isUuid(value) {
+  return UUID_RE.test(String(value || '').trim());
+}
+
+export function defaultConfirmStorePath({
+  homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const explicit = (env.AGY_CONFIRM_STORE || '').trim();
+  if (explicit) return explicit;
+  if (platform === 'win32') {
+    const base = (env.LOCALAPPDATA || '').trim() || path.join(homeDir, 'AppData', 'Local');
+    return path.join(base, 'antigravity', 'cache', 'conversation-confirm.json');
+  }
+  const cacheRoot = (env.XDG_CACHE_HOME || '').trim() || path.join(homeDir, '.cache');
+  return path.join(cacheRoot, 'antigravity', 'conversation-confirm.json');
+}
+
+function readConfirmStore(storePath, now = Date.now()) {
+  if (!fs.existsSync(storePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry) => entry && typeof entry.token === 'string' && Number(entry.expiresAt) > now);
+  } catch {
+    return [];
+  }
+}
+
+function writeConfirmStore(storePath, entries) {
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+  const trimmed = entries.slice(-MAX_CONFIRM_ENTRIES);
+  fs.writeFileSync(storePath, JSON.stringify(trimmed, null, 2) + '\n', { mode: 0o600 });
+}
+
+export function issueConfirmToken(
+  { conversationId, title = '', lsAddress = '' },
+  { storePath, now = Date.now(), ttlMs = CONFIRM_TTL_MS } = {},
+) {
+  const resolvedStore = storePath || defaultConfirmStorePath();
+  const entries = readConfirmStore(resolvedStore, now);
+  const token = `del-${crypto.randomBytes(6).toString('hex')}`;
+  const entry = {
+    token,
+    conversationId,
+    title,
+    lsAddress,
+    createdAt: now,
+    expiresAt: now + ttlMs,
+  };
+  entries.push(entry);
+  writeConfirmStore(resolvedStore, entries);
+  return entry;
+}
+
+export function consumeConfirmToken(
+  token,
+  { conversationId, lsAddress = '' },
+  { storePath, now = Date.now() } = {},
+) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) {
+    return { ok: false, reason: 'Confirmation token is required.' };
+  }
+  const resolvedStore = storePath || defaultConfirmStorePath();
+  const entries = readConfirmStore(resolvedStore, now);
+  const idx = entries.findIndex((e) => e.token === cleanToken);
+  if (idx === -1) {
+    return {
+      ok: false,
+      reason: 'Confirmation token is invalid or expired. Run "find" or "delete" without --confirm to issue a fresh token.',
+    };
+  }
+  const match = entries[idx];
+  if (match.conversationId !== conversationId) {
+    return {
+      ok: false,
+      reason: `Confirmation token is bound to conversation ${match.conversationId}, not ${conversationId}.`,
+    };
+  }
+  if (match.lsAddress && lsAddress && match.lsAddress !== lsAddress) {
+    return {
+      ok: false,
+      reason: 'Confirmation token was issued for a different Antigravity surface/server.',
+    };
+  }
+  entries.splice(idx, 1);
+  writeConfirmStore(resolvedStore, entries);
+  return { ok: true, entry: match };
+}
+
+export function resolveServiceConfig(options = {}) {
+  const env = options.env || process.env;
+  const lsAddress = (options.lsAddress || env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrfToken = (options.csrfToken || env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!lsAddress || !csrfToken) {
+    throw new Error(
+      'ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required. ' +
+        'Run this command from inside an active Antigravity session (or pass --ls-address and --csrf-token).',
+    );
+  }
+  return {
+    lsAddress,
+    csrfToken,
+    currentProjectId: (env.ANTIGRAVITY_PROJECT_ID || '').trim(),
+    currentConversationId: (env.ANTIGRAVITY_CONVERSATION_ID || '').trim(),
+  };
+}
+
+export async function callConversationService(method, body = {}, options = {}) {
+  const { lsAddress, csrfToken } = resolveServiceConfig(options);
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Global fetch is unavailable; Node.js 18+ (26 LTS recommended) is required.');
+  }
+
+  const url = `http://${lsAddress}/product.v1.ConversationService/${method}`;
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Connect-Protocol-Version': '1',
+      'x-antigravity-csrf-token': csrfToken,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const text = await res.text();
+  let parsed = {};
+  if (text.trim()) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text };
+    }
+  }
+
+  if (!res.ok) {
+    const detail = parsed?.message || parsed?.error || text.trim() || `HTTP ${res.status}`;
+    throw new Error(`ConversationService.${method} failed (${res.status}): ${detail}`);
+  }
+
+  return parsed;
+}
+
+export function displayTitle(conv) {
+  return (conv?.annotations?.title || conv?.state?.summary || '(untitled)').trim();
+}
+
+function updateTimestamp(conv) {
+  const raw = conv?.state?.updateTime || conv?.metadata?.createTime || '';
+  const ts = Date.parse(raw);
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+export function scoreConversationMatch(conv, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return { score: 0, matchType: 'none' };
+
+  const id = String(conv?.id || '').toLowerCase();
+  const title = String(conv?.annotations?.title || '').trim().toLowerCase();
+  const summary = String(conv?.state?.summary || '').trim().toLowerCase();
+  const combined = `${title} ${summary}`.trim();
+
+  if (id === q) return { score: 1000, matchType: 'uuid' };
+  if (HEX_PREFIX_RE.test(q) && id.startsWith(q)) return { score: 450, matchType: 'uuid-prefix' };
+  if (title && title === q) return { score: 500, matchType: 'exact-title' };
+  if (title && title.startsWith(q)) return { score: 350, matchType: 'prefix-title' };
+  if (title && title.includes(q)) return { score: 250, matchType: 'substring-title' };
+  if (summary && summary.includes(q)) return { score: 180, matchType: 'substring-summary' };
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && combined) {
+    const matched = tokens.filter((t) => combined.includes(t)).length;
+    if (matched === tokens.length) return { score: 140, matchType: 'all-tokens' };
+    if (matched > 0) return { score: Math.round((60 * matched) / tokens.length), matchType: 'partial-tokens' };
+  }
+
+  return { score: 0, matchType: 'none' };
+}
+
+async function listAllMatchingPages(options = {}) {
+  const pageSize = Math.min(100, Math.max(1, options.pageSize || 100));
+  const maxPages = Math.max(1, options.maxPages || 10);
+  const all = [];
+  let pageToken = '';
+
+  for (let page = 0; page < maxPages; page++) {
+    const payload = { pageSize };
+    if (pageToken) payload.pageToken = pageToken;
+    if (options.projectId) payload.projectId = options.projectId;
+    if (options.parentConversationId !== undefined) payload.parentConversationId = options.parentConversationId;
+    if (options.tags?.length) payload.tags = options.tags;
+    if (options.includeArchived) payload.includeArchived = true;
+
+    const res = await callConversationService('ListConversations', payload, options);
+    const batch = Array.isArray(res.conversations) ? res.conversations : [];
+    all.push(...batch);
+
+    if (!res.nextPageToken || !options.allPages) break;
+    pageToken = res.nextPageToken;
+  }
+
+  return all;
+}
+
+export async function findConversations(query, options = {}) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) {
+    throw new Error('A conversation UUID or search query is required.');
+  }
+
+  if (isUuid(trimmed)) {
+    const conv = await callConversationService('GetConversation', { conversationId: trimmed }, options);
+    return {
+      query: trimmed,
+      directUuid: true,
+      matches: [{ conversation: conv, score: 1000, matchType: 'uuid' }],
+      best: conv,
+    };
+  }
+
+  const conversations = await listAllMatchingPages({
+    ...options,
+    pageSize: 100,
+    allPages: true,
+    maxPages: options.maxPages || 10,
+  });
+
+  const scored = [];
+  for (const conv of conversations) {
+    const { score, matchType } = scoreConversationMatch(conv, trimmed);
+    if (score > 0) {
+      scored.push({ conversation: conv, score, matchType, updatedAt: updateTimestamp(conv) });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+  const limit = options.all ? options.limit || scored.length : 1;
+  const matches = scored.slice(0, limit).map(({ conversation, score, matchType }) => ({
+    conversation,
+    score,
+    matchType,
+  }));
+
+  return {
+    query: trimmed,
+    directUuid: false,
+    totalMatches: scored.length,
+    matches,
+    best: matches[0]?.conversation || null,
+  };
+}
+
+function formatConversationRow(conv, extra = '') {
+  const id = conv?.id || '(unknown)';
+  const title = displayTitle(conv);
+  const state = (conv?.state?.runState || '').replace(/^RUN_STATE_/, '') || 'UNKNOWN';
+  const archived = conv?.annotations?.archived ? ' [archived]' : '';
+  const suffix = extra ? `  ${extra}` : '';
+  return `${id}  [${state}]${archived}  ${title}${suffix}`;
+}
+
+function splitCsv(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parsePosInt(raw, flagName) {
+  if (!/^[1-9]\d*$/.test(String(raw ?? ''))) {
+    throw new Error(`${flagName} requires a positive integer.`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function parseSubcommandFlags(argv, { valueFlags = {}, boolFlags = {}, positional = true } = {}) {
+  const positionals = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (boolFlags[arg]) {
+      boolFlags[arg]();
+      continue;
+    }
+
+    const eqIdx = arg.indexOf('=');
+    if (eqIdx > 0) {
+      const key = arg.slice(0, eqIdx);
+      const val = arg.slice(eqIdx + 1);
+      if (valueFlags[key]) {
+        valueFlags[key](val);
+        continue;
+      }
+    }
+
+    if (valueFlags[arg]) {
+      if (i + 1 >= argv.length) throw new Error(`${arg} requires a value.`);
+      valueFlags[arg](argv[++i]);
+      continue;
+    }
+
+    if (arg.startsWith('-')) {
+      throw new Error(`Unknown option "${arg}". Run "contextuate agy conversation --help" for usage.`);
+    }
+
+    if (!positional) {
+      throw new Error(`Unexpected argument "${arg}".`);
+    }
+    positionals.push(arg);
+  }
+  return positionals;
+}
+
+const VALID_SUBACTIONS = new Set([
+  'list',
+  'find',
+  'get',
+  'create',
+  'update',
+  'archive',
+  'unarchive',
+  'delete',
+  'copy',
+  'models',
+]);
+
+export function parseConversationArgs(argv) {
+  if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
+    return { subaction: null, help: true };
+  }
+
+  const subaction = argv[0];
+  const rest = argv.slice(1);
+  if (!VALID_SUBACTIONS.has(subaction)) {
+    throw new Error(
+      `Unknown conversation subcommand "${subaction}". Expected: ${[...VALID_SUBACTIONS].join(', ')}.`,
+    );
+  }
+  if (rest.includes('-h') || rest.includes('--help')) {
+    return { subaction, help: true };
+  }
+
+  const opts = {
+    subaction,
+    help: false,
+    json: false,
+    quiet: false,
+    includeArchived: false,
+    all: false,
+    allPages: false,
+    projectId: '',
+    toProjectId: '',
+    environmentId: '',
+    title: '',
+    model: '',
+    thinking: '',
+    agyBin: '',
+    prompt: '',
+    promptFile: '',
+    tags: [],
+    confirm: '',
+    group: undefined,
+    archived: undefined,
+    pinned: undefined,
+    starred: undefined,
+    limit: undefined,
+    lsAddress: '',
+    csrfToken: '',
+    query: '',
+  };
+
+  const commonValueFlags = {
+    '--project': (v) => {
+      opts.projectId = v;
+    },
+    '--ls-address': (v) => {
+      opts.lsAddress = v;
+    },
+    '--csrf-token': (v) => {
+      opts.csrfToken = v;
+    },
+    '--tags': (v) => {
+      opts.tags.push(...splitCsv(v));
+    },
+    '--limit': (v) => {
+      opts.limit = parsePosInt(v, '--limit');
+    },
+  };
+
+  const commonBoolFlags = {
+    '--json': () => {
+      opts.json = true;
+    },
+    '--quiet': () => {
+      opts.quiet = true;
+    },
+    '-q': () => {
+      opts.quiet = true;
+    },
+    '--include-archived': () => {
+      opts.includeArchived = true;
+    },
+  };
+
+  const extraValueFlags = {
+    '--to-project': (v) => {
+      opts.toProjectId = v;
+    },
+    '--environment': (v) => {
+      opts.environmentId = v;
+    },
+    '--title': (v) => {
+      opts.title = v;
+    },
+    '--model': (v) => {
+      opts.model = v;
+    },
+    '--thinking': (v) => {
+      opts.thinking = v;
+    },
+    '--effort': (v) => {
+      opts.thinking = v;
+    },
+    '--agy-bin': (v) => {
+      opts.agyBin = v;
+    },
+    '--prompt': (v) => {
+      opts.prompt = v;
+    },
+    '--prompt-file': (v) => {
+      opts.promptFile = v;
+    },
+    '--confirm': (v) => {
+      opts.confirm = v;
+    },
+    '--group': (v) => {
+      opts.group = v;
+    },
+  };
+
+  const extraBoolFlags = {
+    '--all': () => {
+      opts.all = true;
+    },
+    '--closest': () => {
+      opts.all = false;
+    },
+    '--all-pages': () => {
+      opts.allPages = true;
+    },
+    '--archive': () => {
+      opts.archived = true;
+    },
+    '--unarchive': () => {
+      opts.archived = false;
+    },
+    '--pin': () => {
+      opts.pinned = true;
+    },
+    '--unpin': () => {
+      opts.pinned = false;
+    },
+    '--star': () => {
+      opts.starred = true;
+    },
+    '--unstar': () => {
+      opts.starred = false;
+    },
+    '--clear-group': () => {
+      opts.group = '';
+    },
+  };
+
+  const positionals = parseSubcommandFlags(rest, {
+    valueFlags: { ...commonValueFlags, ...extraValueFlags },
+    boolFlags: { ...commonBoolFlags, ...extraBoolFlags },
+    positional: subaction !== 'list' && subaction !== 'create' && subaction !== 'models',
+  });
+
+  if (positionals.length) {
+    opts.query = positionals.join(' ');
+  }
+
+  return opts;
+}
+
+function emitOutput(opts, text, jsonPayload) {
+  if (opts.quiet) return;
+  if (opts.json) {
+    console.log(JSON.stringify(jsonPayload, null, 2));
+  } else {
+    console.log(text);
+  }
+}
+
+async function handleList(opts) {
+  const limit = opts.limit || 20;
+  const conversations = await listAllMatchingPages({
+    ...opts,
+    pageSize: Math.min(100, limit),
+    allPages: opts.allPages || limit > 100,
+  });
+  const sliced = opts.limit ? conversations.slice(0, opts.limit) : conversations;
+  const lines = sliced.length
+    ? sliced.map((c) => formatConversationRow(c))
+    : ['No conversations found.'];
+  emitOutput(opts, lines.join('\n'), { ok: true, count: sliced.length, conversations: sliced });
+  return { ok: true, count: sliced.length, conversations: sliced };
+}
+
+async function handleFind(opts) {
+  const cfg = resolveServiceConfig(opts);
+  const found = await findConversations(opts.query, opts);
+  if (!found.best) {
+    const msg = `No conversation matched "${opts.query}".`;
+    emitOutput(opts, msg, { ok: false, query: opts.query, matches: [] });
+    return { ok: false, query: opts.query, matches: [], error: msg };
+  }
+
+  const tokenInfo = issueConfirmToken(
+    {
+      conversationId: found.best.id,
+      title: displayTitle(found.best),
+      lsAddress: cfg.lsAddress,
+    },
+    { storePath: opts.confirmStorePath, now: opts.now },
+  );
+
+  const lines = found.matches.map((m, idx) =>
+    formatConversationRow(
+      m.conversation,
+      idx === 0 ? `(${m.matchType}, confirm: ${tokenInfo.token})` : `(${m.matchType})`,
+    ),
+  );
+  emitOutput(opts, lines.join('\n'), {
+    ok: true,
+    query: opts.query,
+    directUuid: found.directUuid,
+    conversationId: found.best.id,
+    confirmToken: tokenInfo.token,
+    confirmExpiresAt: new Date(tokenInfo.expiresAt).toISOString(),
+    conversation: found.best,
+    matches: found.matches,
+  });
+
+  return {
+    ok: true,
+    query: opts.query,
+    directUuid: found.directUuid,
+    conversationId: found.best.id,
+    confirmToken: tokenInfo.token,
+    conversation: found.best,
+    matches: found.matches,
+  };
+}
+
+async function handleGet(opts) {
+  const found = await findConversations(opts.query, opts);
+  if (!found.best) {
+    const msg = `No conversation matched "${opts.query}".`;
+    emitOutput(opts, msg, { ok: false, query: opts.query });
+    return { ok: false, error: msg };
+  }
+
+  const conv = found.directUuid
+    ? found.best
+    : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
+
+  const text = [
+    `ID:         ${conv.id}`,
+    `Title:      ${displayTitle(conv)}`,
+    `Project:    ${conv.metadata?.projectId || '(none)'}`,
+    `Run State:  ${conv.state?.runState || 'UNKNOWN'}`,
+    `Archived:   ${Boolean(conv.annotations?.archived)}`,
+    `Pinned:     ${Boolean(conv.annotations?.pinned)}`,
+    `Starred:    ${Boolean(conv.annotations?.starred)}`,
+    `Updated:    ${conv.state?.updateTime || '(unknown)'}`,
+  ].join('\n');
+
+  emitOutput(opts, text, { ok: true, conversation: conv });
+  return { ok: true, conversation: conv };
+}
+
+function readPromptText(opts) {
+  if (opts.promptFile) {
+    return fs.readFileSync(path.resolve(opts.promptFile), 'utf8').trim();
+  }
+  return String(opts.prompt || '').trim();
+}
+
+async function handleCreate(opts) {
+  const cfg = resolveServiceConfig(opts);
+  const projectId = opts.projectId || cfg.currentProjectId;
+  const payload = {};
+  if (projectId) payload.projectId = projectId;
+  if (opts.environmentId) {
+    if (!projectId) throw new Error('--environment requires --project (or $ANTIGRAVITY_PROJECT_ID).');
+    payload.environmentId = opts.environmentId;
+  }
+  if (opts.title) payload.title = opts.title;
+  const resolvedModel =
+    opts.model || opts.thinking
+      ? resolveModelSpec(opts.model, opts.thinking, {
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env: opts.env || process.env,
+          execImpl: opts.execImpl,
+        })
+      : resolveDefaultModel({
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env: opts.env || process.env,
+          execImpl: opts.execImpl,
+        });
+  if (resolvedModel) payload.model = resolvedModel;
+  if (opts.tags?.length) payload.tags = opts.tags;
+
+  const promptText = readPromptText(opts);
+  if (promptText) payload.prompt = [{ text: promptText }];
+
+  const res = await callConversationService('CreateConversation', payload, opts);
+  const conv = res.conversation || res;
+  emitOutput(opts, `Created: ${formatConversationRow(conv)}`, { ok: true, conversation: conv });
+  return { ok: true, conversation: conv };
+}
+
+async function handleUpdate(opts, overrides = {}) {
+  const effectiveOpts = {
+    ...opts,
+    ...overrides,
+    includeArchived: overrides.includeArchived ?? opts.includeArchived,
+  };
+  const found = await findConversations(effectiveOpts.query, effectiveOpts);
+  if (!found.best) {
+    const msg = `No conversation matched "${effectiveOpts.query}".`;
+    emitOutput(effectiveOpts, msg, { ok: false, query: effectiveOpts.query });
+    return { ok: false, error: msg };
+  }
+
+  const annotations = {};
+  if (effectiveOpts.title) annotations.title = effectiveOpts.title;
+  if (effectiveOpts.archived !== undefined) annotations.archived = effectiveOpts.archived;
+  if (effectiveOpts.pinned !== undefined) annotations.pinned = effectiveOpts.pinned;
+  if (effectiveOpts.starred !== undefined) annotations.starred = effectiveOpts.starred;
+  if (effectiveOpts.tags?.length) annotations.tags = effectiveOpts.tags;
+  if (effectiveOpts.group !== undefined) annotations.conversationGroupId = effectiveOpts.group;
+
+  if (!Object.keys(annotations).length) {
+    throw new Error(
+      'No update fields provided. Specify at least one of: --title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group.',
+    );
+  }
+
+  const updated = await callConversationService(
+    'UpdateConversation',
+    { conversationId: found.best.id, annotations },
+    effectiveOpts,
+  );
+  emitOutput(effectiveOpts, `Updated: ${formatConversationRow(updated)}`, { ok: true, conversation: updated });
+  return { ok: true, conversation: updated };
+}
+
+async function handleDelete(opts) {
+  const cfg = resolveServiceConfig(opts);
+  const found = await findConversations(opts.query, opts);
+  if (!found.best) {
+    const msg = `No conversation matched "${opts.query}".`;
+    emitOutput(opts, msg, { ok: false, deleted: false, query: opts.query });
+    return { ok: false, deleted: false, error: msg };
+  }
+
+  const target = found.best;
+  if (!opts.confirm) {
+    const tokenInfo = issueConfirmToken(
+      {
+        conversationId: target.id,
+        title: displayTitle(target),
+        lsAddress: cfg.lsAddress,
+      },
+      { storePath: opts.confirmStorePath, now: opts.now },
+    );
+    const text = [
+      'Delete requires confirmation (no changes made):',
+      `  ID:      ${target.id}`,
+      `  Title:   ${displayTitle(target)}`,
+      `  Project: ${target.metadata?.projectId || '(none)'}`,
+      `  Token:   ${tokenInfo.token} (expires in 5m, single-use)`,
+      `Re-run with: contextuate agy conversation delete ${target.id} --confirm ${tokenInfo.token}`,
+    ].join('\n');
+    emitOutput(opts, text, {
+      ok: false,
+      deleted: false,
+      requiresConfirm: true,
+      conversationId: target.id,
+      confirmToken: tokenInfo.token,
+      conversation: target,
+    });
+    return {
+      ok: false,
+      deleted: false,
+      requiresConfirm: true,
+      conversationId: target.id,
+      confirmToken: tokenInfo.token,
+      conversation: target,
+    };
+  }
+
+  const check = consumeConfirmToken(
+    opts.confirm,
+    { conversationId: target.id, lsAddress: cfg.lsAddress },
+    { storePath: opts.confirmStorePath, now: opts.now },
+  );
+  if (!check.ok) {
+    emitOutput(opts, `Delete aborted: ${check.reason}`, {
+      ok: false,
+      deleted: false,
+      conversationId: target.id,
+      error: check.reason,
+    });
+    return { ok: false, deleted: false, conversationId: target.id, error: check.reason };
+  }
+
+  await callConversationService('DeleteConversation', { conversationId: target.id }, opts);
+  emitOutput(opts, `Deleted: ${target.id}  ${displayTitle(target)}`, {
+    ok: true,
+    deleted: true,
+    conversationId: target.id,
+    title: displayTitle(target),
+  });
+  return { ok: true, deleted: true, conversationId: target.id, title: displayTitle(target) };
+}
+
+async function handleCopy(opts) {
+  const cfg = resolveServiceConfig(opts);
+  const found = await findConversations(opts.query, opts);
+  if (!found.best) {
+    const msg = `No conversation matched "${opts.query}".`;
+    emitOutput(opts, msg, { ok: false, query: opts.query });
+    return { ok: false, error: msg };
+  }
+
+  const source = found.directUuid
+    ? found.best
+    : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
+
+  const targetProjectId = opts.toProjectId || opts.projectId || source.metadata?.projectId || cfg.currentProjectId;
+  const title = opts.title || `Copy of ${displayTitle(source)}`;
+  const tags = opts.tags?.length ? opts.tags : source.annotations?.tags || source.metadata?.tags || [];
+  const customPrompt = readPromptText(opts);
+  const promptText =
+    customPrompt ||
+    `Continue from previous conversation "${displayTitle(source)}" (id: ${source.id}). ` +
+      `Summary: ${source.state?.summary || '(none)'}`;
+
+  const payload = {
+    title,
+    prompt: [{ text: promptText }],
+  };
+  if (targetProjectId) payload.projectId = targetProjectId;
+  const resolvedModel = resolveModelSpec(opts.model, opts.thinking, {
+    models: opts.models,
+    agyBin: opts.agyBin || 'agy',
+    env: opts.env || process.env,
+    execImpl: opts.execImpl,
+  });
+  if (resolvedModel) payload.model = resolvedModel;
+  if (tags.length) payload.tags = tags;
+
+  const res = await callConversationService('CreateConversation', payload, opts);
+  const created = res.conversation || res;
+  emitOutput(opts, `Copied ${source.id} -> ${formatConversationRow(created)}`, {
+    ok: true,
+    sourceConversationId: source.id,
+    conversation: created,
+  });
+  return { ok: true, sourceConversationId: source.id, conversation: created };
+}
+
+async function handleModels(opts) {
+  const models = opts.models || listAvailableModels({
+    agyBin: opts.agyBin || 'agy',
+    env: opts.env || process.env,
+    execImpl: opts.execImpl,
+  });
+  const lines = models.length
+    ? models.map((m) => `${m.id.padEnd(32)} ${m.label}${m.thinking ? `  [thinking: ${m.thinking}]` : ''}`)
+    : ['No models returned by agy models.'];
+  emitOutput(opts, lines.join('\n'), { ok: true, count: models.length, models });
+  return { ok: true, count: models.length, models };
+}
+
+export async function runConversation(opts = {}) {
+  const sub = opts.subaction;
+  if (sub === 'list') return handleList(opts);
+  if (sub === 'find') return handleFind(opts);
+  if (sub === 'get') return handleGet(opts);
+  if (sub === 'create') return handleCreate(opts);
+  if (sub === 'update') return handleUpdate(opts);
+  if (sub === 'archive') return handleUpdate(opts, { archived: true });
+  if (sub === 'unarchive') return handleUpdate(opts, { archived: false, includeArchived: true });
+  if (sub === 'delete') return handleDelete(opts);
+  if (sub === 'copy') return handleCopy(opts);
+  if (sub === 'models') return handleModels(opts);
+  throw new Error(`Unknown conversation subcommand "${sub}".`);
+}
+
+export function printConversationHelp(subaction = null) {
+  if (subaction && VALID_SUBACTIONS.has(subaction)) {
+    console.log(`Usage: contextuate agy conversation ${subaction} [query|uuid] [options]
+
+Calls Antigravity's local ConversationService ($ANTIGRAVITY_LS_ADDRESS).
+Run "contextuate agy conversation --help" to see all conversation subcommands and options.`);
+    return;
+  }
+
+  console.log(`Usage: contextuate agy conversation <subcommand> [query|uuid] [options]
+
+Manage conversations on the active Antigravity surface via ConversationService
+($ANTIGRAVITY_LS_ADDRESS + $ANTIGRAVITY_CSRF_TOKEN).
+
+Subcommands:
+  list                List conversations (--project, --tags, --include-archived, --limit, --all-pages)
+  find <query|uuid>   Find by exact UUID or ranked name/summary (--all, --closest, --limit)
+                      Issues a 5-minute single-use confirmToken for safe delete
+  get <query|uuid>    Find + fetch full conversation metadata and runState
+  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --prompt, --prompt-file)
+  update <query|uuid> Find + update annotations (--title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group)
+  archive <query|id>  Shortcut for: update <query|id> --archive
+  unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived
+  delete <query|uuid> Find + require --confirm <token> from find/preview before deleting
+  copy <query|uuid>   Handoff-copy to another project on the same surface (--to-project, --model, --thinking, --prompt)
+  models              List live available models and thinking levels from "agy models"
+
+Common Options:
+  --project <uuid>    Filter or target a specific projectId
+  --include-archived  Include archived conversations in list/find
+  --json              Emit machine-readable JSON
+  -q, --quiet         Suppress stdout output
+  -h, --help          Show this help`);
+}
+
+export const CONVERSATION_SUBCOMMAND = {
+  name: 'conversation',
+  summary: 'Manage Antigravity conversations via ConversationService (find, list, get, create, update, archive, delete, copy)',
+  parseArgs: parseConversationArgs,
+  run: runConversation,
+  printHelp: (opts) => printConversationHelp(opts?.subaction || null),
+};

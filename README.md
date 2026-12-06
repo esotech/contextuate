@@ -86,7 +86,7 @@ contextuate/
 │   ├── PROMPT-CACHING.md            # Static prefix rules, reload tiers, empirical LRU cache curve
 │   └── MULTI-ROOT.md                # Hub-and-spoke placement & 2-pattern resources[0] rule
 ├── harnesses/                       # Segregated per-harness standards, hooks & orchestrators
-│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.mjs}, skills/gemini-orchestrator/
+│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.mjs}, skills/{gemini-orchestrator,ctxu8-agy-*}/
 │   ├── claude/                      # STANDARD.md (incl. Projects @AGENTS.md shim), hooks/, skills/claude-orchestrator/
 │   └── codex/                       # STANDARD.md, skills/codex-orchestrator/
 ├── skills/
@@ -98,7 +98,8 @@ contextuate/
 │   ├── debt-sweep.mjs               # < 1s deterministic code-debt scanner
 │   ├── index-repo.mjs               # < 1s .cache/codebase_index.md (<= 8 KB) + git hooks
 │   ├── hooks.mjs                    # Per-harness hook install / check / uninstall / status
-│   └── agy.mjs                      # Detached Antigravity Remote Control restart, update, status, logs
+│   ├── agy.mjs                      # Detached Antigravity Remote Control restart, update, status, logs
+│   └── agy-conversation.mjs         # Surface-safe Antigravity ConversationService CLI (find/list/get/create/update/archive/delete/copy)
 ├── docs/                            # GitHub Pages -> https://contextuate.md/
 └── tests/                           # Zero-dependency Node 26 unit tests & strict public-boundary leak gate
 ```

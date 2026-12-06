@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CONVERSATION_SUBCOMMAND } from './agy-conversation.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ENTRY = path.join(__dirname, 'contextuate.mjs');
@@ -1046,6 +1047,8 @@ Options:
   --log-file <p>  Custom restart log path (or $AGY_RC_LOG)
   -h, --help      Show this help`),
 });
+
+registerAgySubcommand(CONVERSATION_SUBCOMMAND);
 
 export function parseAgyArgs(argv) {
   if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {

@@ -26,7 +26,7 @@ Commands:
   debt-sweep     Fast (<1s) scan for unlinked workarounds, long switches, mega-files, dup symbols
   index-repo     Generate .cache/codebase_index.md (<= 8 KB) + optional git hooks
   hooks          Install, check, or uninstall per-harness lifecycle hooks (--harness <name>)
-  agy            Detached Antigravity Remote Control daemon restart, update, status, and logs
+  agy            Antigravity CLI utilities: Remote Control daemon (restart/update/status/logs) & conversation CRUD
 
 Options:
   --no-update-check  Skip the once-per-version update check for this invocation
