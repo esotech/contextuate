@@ -15,6 +15,7 @@
     "./cli/debt-sweep": "./cli/debt-sweep.mjs",
     "./cli/index-repo": "./cli/index-repo.mjs",
     "./cli/hooks": "./cli/hooks.mjs",
+    "./cli/agy": "./cli/agy.mjs",
     "./cli/update-check": "./cli/update-check.mjs"
   },
   "files": [

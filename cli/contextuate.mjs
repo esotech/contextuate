@@ -7,6 +7,7 @@ import { parseBudgetArgs, printBudgetHelp, runCheckBudgets } from './check-budge
 import { parseDebtArgs, printDebtHelp, runDebtSweep } from './debt-sweep.mjs';
 import { parseIndexArgs, printIndexHelp, runIndexRepo } from './index-repo.mjs';
 import { parseHooksArgs, printHooksHelp, runHooks } from './hooks.mjs';
+import { parseAgyArgs, printAgyHelp, runAgy } from './agy.mjs';
 import { maybeCheckForUpdate } from './update-check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,7 @@ Commands:
   debt-sweep     Fast (<1s) scan for unlinked workarounds, long switches, mega-files, dup symbols
   index-repo     Generate .cache/codebase_index.md (<= 8 KB) + optional git hooks
   hooks          Install, check, or uninstall per-harness lifecycle hooks (--harness <name>)
+  agy            Detached Antigravity Remote Control daemon restart, update, status, and logs
 
 Options:
   --no-update-check  Skip the once-per-version update check for this invocation
@@ -90,6 +92,14 @@ try {
       printHooksHelp();
     } else {
       const res = runHooks(parsed.action, parsed);
+      exitCode = res.ok ? 0 : 1;
+    }
+  } else if (cmd === 'agy') {
+    const parsed = parseAgyArgs(rest);
+    if (parsed.help) {
+      printAgyHelp(parsed.action);
+    } else {
+      const res = await runAgy(parsed.action, parsed);
       exitCode = res.ok ? 0 : 1;
     }
   } else {
