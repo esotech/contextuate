@@ -479,3 +479,104 @@ test('hooks installs named session-guard group, migrates legacy v3.0.0 entries, 
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test('link-agents preserves existing .codex/config.toml custom tables and markers across check and prune', () => {
+  const tmp = makeTempDir('ctx-codex-merge-');
+  try {
+    writeFile(tmp, 'AGENTS.md', '# Codex Merge Test\n');
+    writeFile(
+      tmp,
+      '.agents/agents/reviewer.md',
+      '---\nname: reviewer\ndescription: Read-only reviewer.\ndisallowedTools: [Edit, Write]\n---\n\nReview only.\n'
+    );
+    writeFile(
+      tmp,
+      '.agents/agents/builder.md',
+      '---\nname: builder\ndescription: Code builder.\n---\n\nBuild cleanly.\n'
+    );
+    writeFile(
+      tmp,
+      '.codex/config.toml',
+      [
+        '[mcp_servers.custom]',
+        'command = "npx"',
+        'args = ["-y", "custom-mcp"]',
+        '',
+        '[features]',
+        'multi_agent = true',
+        'custom_flag = true',
+        '',
+      ].join('\n')
+    );
+
+    const linked = runLinkAgents(tmp, { harnesses: ['codex'], quiet: true });
+    assert.equal(linked.ok, true);
+
+    const afterFirst = fs.readFileSync(path.join(tmp, '.codex/config.toml'), 'utf8');
+    assert.match(afterFirst, /\[mcp_servers\.custom\]/);
+    assert.match(afterFirst, /custom_flag = true/);
+    assert.equal((afterFirst.match(/^\s*\[features\]/gm) || []).length, 1);
+    assert.match(afterFirst, /# BEGIN contextuate link-agents/);
+    assert.match(afterFirst, /\[agents\.builder\]/);
+    assert.match(afterFirst, /\[agents\.reviewer\]/);
+    assert.match(afterFirst, /# END contextuate link-agents/);
+
+    const checkClean = runLinkAgents(tmp, { harnesses: ['codex'], check: true, quiet: true });
+    assert.equal(checkClean.ok, true);
+    assert.equal(checkClean.drift.length, 0);
+
+    fs.unlinkSync(path.join(tmp, '.agents/agents/builder.md'));
+    const checkDrift = runLinkAgents(tmp, { harnesses: ['codex'], check: true, quiet: true });
+    assert.equal(checkDrift.ok, false);
+    assert.ok(checkDrift.drift.includes('.codex/config.toml'));
+
+    const relinked = runLinkAgents(tmp, { harnesses: ['codex'], quiet: true });
+    assert.equal(relinked.ok, true);
+    const afterPrune = fs.readFileSync(path.join(tmp, '.codex/config.toml'), 'utf8');
+    assert.match(afterPrune, /\[mcp_servers\.custom\]/);
+    assert.match(afterPrune, /custom_flag = true/);
+    assert.equal(afterPrune.includes('[agents.builder]'), false);
+    assert.match(afterPrune, /\[agents\.reviewer\]/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks reports not-implemented on explicit claude/codex install/uninstall and keeps status/mixed detect clear', () => {
+  const fakeHome = makeTempDir('ctx-hooks-info-');
+  try {
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+
+    const claudeInst = runHooks('install', { harness: 'claude', homeDir: fakeHome, quiet: true });
+    assert.equal(claudeInst.ok, false);
+    assert.equal(claudeInst.results[0].notImplemented, true);
+    assert.match(claudeInst.results[0].message, /not yet implemented/i);
+
+    const codexUninst = runHooks('uninstall', { harness: 'codex', homeDir: fakeHome, quiet: true });
+    assert.equal(codexUninst.ok, false);
+    assert.equal(codexUninst.results[0].notImplemented, true);
+
+    const detectOnlyInfo = runHooks('install', { homeDir: fakeHome, quiet: true });
+    assert.equal(detectOnlyInfo.ok, false);
+
+    const claudeStatus = runHooks('status', { harness: 'claude', homeDir: fakeHome, quiet: true });
+    assert.equal(claudeStatus.ok, true);
+
+    // Adding Antigravity lets detect install Antigravity while cleanly skipping Claude
+    fs.mkdirSync(path.join(fakeHome, '.gemini/config'), { recursive: true });
+    const mixedInstall = runHooks('install', {
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(mixedInstall.ok, true);
+    const agyRes = mixedInstall.results.find((r) => r.harness === 'antigravity');
+    const claudeRes = mixedInstall.results.find((r) => r.harness === 'claude');
+    assert.equal(agyRes.ok, true);
+    assert.equal(claudeRes.notImplemented, true);
+    assert.equal(claudeRes.skipped, true);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});

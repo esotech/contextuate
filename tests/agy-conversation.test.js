@@ -9,6 +9,7 @@ import {
   consumeConfirmToken,
   isUuid,
   issueConfirmToken,
+  normalizeLoopbackAddress,
   parseAgyModelsOutput,
   parseConversationArgs,
   resolveDefaultModel,
@@ -56,7 +57,7 @@ function makeMockService(initial = SAMPLE_CONVS) {
   const fetchImpl = async (url, init) => {
     const method = url.split('/').pop();
     const body = JSON.parse(init.body || '{}');
-    calls.push({ url, method, headers: init.headers, body });
+    calls.push({ url, method, headers: init.headers, body, signal: init.signal });
 
     if (method === 'ListConversations') {
       let list = [...store.values()];
@@ -347,7 +348,26 @@ test('copy creates a handoff conversation in target project via ConversationServ
   assert.equal(customRes.ok, true);
   const createCalls = calls.filter((c) => c.method === 'CreateConversation');
   const customText = createCalls[1].body.prompt[0].text;
+  assert.equal(createCalls[1].body.model, 'gemini-4-neon-medium');
   assert.match(customText, /id: 11111111-1111-4111-8111-111111111111/);
   assert.match(customText, /artifacts: \/tmp\/agy-data\/brain\/11111111-1111-4111-8111-111111111111/);
   assert.match(customText, /Pick up step 3/);
+});
+
+test('normalizeLoopbackAddress rewrites localhost on win32 and callConversationService attaches timeout signal', async () => {
+  assert.equal(normalizeLoopbackAddress('localhost:54321', 'win32'), '127.0.0.1:54321');
+  assert.equal(normalizeLoopbackAddress('localhost', 'win32'), '127.0.0.1');
+  assert.equal(normalizeLoopbackAddress('127.0.0.1:54321', 'win32'), '127.0.0.1:54321');
+  assert.equal(normalizeLoopbackAddress('localhost:54321', 'linux'), 'localhost:54321');
+
+  const { fetchImpl, calls } = makeMockService();
+  await runConversation({
+    ...parseConversationArgs(['list', '--quiet']),
+    fetchImpl,
+    env: makeTestEnv(),
+    platform: 'win32',
+    timeoutMs: 2500,
+  });
+  assert.equal(calls[0].url, 'http://127.0.0.1:55555/product.v1.ConversationService/ListConversations');
+  assert.ok(calls[0].signal instanceof AbortSignal);
 });

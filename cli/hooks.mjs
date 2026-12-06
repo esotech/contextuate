@@ -271,16 +271,25 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
   throw new Error(`Unknown action "${action}"`);
 }
 
-function handleInformationalHarness(harness, action, homeDir) {
+function handleInformationalHarness(harness, action, homeDir, { explicit = true } = {}) {
   const target =
     harness === 'claude'
       ? path.join(homeDir, '.claude', 'settings.json')
       : path.join(homeDir, '.codex', 'config.toml');
   const exists = fs.existsSync(target);
+  if (action === 'install' || action === 'uninstall') {
+    return {
+      harness,
+      ok: !explicit,
+      skipped: !explicit,
+      notImplemented: true,
+      message: `${harness}: ${action} is not yet implemented (no files modified; see harnesses/${harness}/STANDARD.md)`,
+    };
+  }
   return {
     harness,
     ok: true,
-    message: `${harness}: ${action} — config ${exists ? 'present' : 'not found'} (${target}); see harnesses/${harness}/STANDARD.md`,
+    message: `${harness}: ${action} — config ${exists ? 'present' : 'not found'} (${target}); no managed hooks implemented yet; see harnesses/${harness}/STANDARD.md`,
   };
 }
 
@@ -315,20 +324,26 @@ export function runHooks(action = 'status', options = {}) {
     }
   }
 
+  const explicit = Boolean(harnessArg && harnessArg !== 'detect');
   const results = [];
   for (const h of targets) {
     let res;
     if (h === 'antigravity') {
       res = handleAntigravity(action, homeDir, { isDefaultHome, checkNodePath });
     } else {
-      res = handleInformationalHarness(h, action, homeDir);
+      res = handleInformationalHarness(h, action, homeDir, { explicit });
     }
     results.push(res);
     if (!quiet) console.log(res.message);
   }
 
+  const ok =
+    !explicit && (action === 'install' || action === 'uninstall')
+      ? results.some((r) => !r.notImplemented && r.ok) && results.every((r) => r.ok)
+      : results.every((r) => r.ok);
+
   return {
-    ok: results.every((r) => r.ok),
+    ok,
     results,
   };
 }
