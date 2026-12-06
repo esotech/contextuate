@@ -249,3 +249,18 @@ test('CLI stdin malformed JSON fails open cleanly', () => {
   });
   assert.deepEqual(JSON.parse(out.trim()), {});
 });
+
+test('stepped tail read detects PLANNER_RESPONSE buried > 280 KB from EOF behind large trailing entries', () => {
+  const fx = makeFixture();
+  try {
+    writeTranscript(fx.transcript, { stepIdx: 90, createdEpoch: fx.now - 9000, inp: 10000, cr: 300000 });
+    const trailingLine =
+      JSON.stringify({ step_index: 91, type: 'GENERIC', content: 'y'.repeat(1000) }) + '\n';
+    fs.appendFileSync(fx.transcript, trailingLine.repeat(290), 'utf8');
+
+    const res = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
+    assert.equal(res.terminationBehavior, 'terminate');
+  } finally {
+    fx.cleanup();
+  }
+});

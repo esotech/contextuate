@@ -250,6 +250,12 @@ export function resolveServiceConfig(options = {}) {
   };
 }
 
+export function normalizeLoopbackAddress(lsAddress, platform = process.platform) {
+  const trimmed = String(lsAddress || '').trim();
+  if (platform !== 'win32' || !trimmed) return trimmed;
+  return trimmed.replace(/^localhost(?=[:/]|$)/i, '127.0.0.1');
+}
+
 export async function callConversationService(method, body = {}, options = {}) {
   const { lsAddress, csrfToken } = resolveServiceConfig(options);
   const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -257,8 +263,16 @@ export async function callConversationService(method, body = {}, options = {}) {
     throw new Error('Global fetch is unavailable; Node.js 18+ (26 LTS recommended) is required.');
   }
 
-  const url = `http://${lsAddress}/product.v1.ConversationService/${method}`;
-  const res = await fetchImpl(url, {
+  const normalizedAddress = normalizeLoopbackAddress(lsAddress, options.platform);
+  const timeoutMs = options.timeoutMs === undefined ? 15000 : Number(options.timeoutMs);
+  const signal =
+    options.signal ||
+    (Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined);
+
+  const url = `http://${normalizedAddress}/product.v1.ConversationService/${method}`;
+  const fetchOpts = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -266,7 +280,10 @@ export async function callConversationService(method, body = {}, options = {}) {
       'x-antigravity-csrf-token': csrfToken,
     },
     body: JSON.stringify(body),
-  });
+  };
+  if (signal) fetchOpts.signal = signal;
+
+  const res = await fetchImpl(url, fetchOpts);
 
   const text = await res.text();
   let parsed = {};
@@ -905,12 +922,20 @@ async function handleCopy(opts) {
     prompt: [{ text: promptText }],
   };
   if (targetProjectId) payload.projectId = targetProjectId;
-  const resolvedModel = resolveModelSpec(opts.model, opts.thinking, {
-    models: opts.models,
-    agyBin: opts.agyBin || 'agy',
-    env: opts.env || process.env,
-    execImpl: opts.execImpl,
-  });
+  const resolvedModel =
+    opts.model || opts.thinking
+      ? resolveModelSpec(opts.model, opts.thinking, {
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env: opts.env || process.env,
+          execImpl: opts.execImpl,
+        })
+      : resolveDefaultModel({
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env: opts.env || process.env,
+          execImpl: opts.execImpl,
+        });
   if (resolvedModel) payload.model = resolvedModel;
   if (tags.length) payload.tags = tags;
 

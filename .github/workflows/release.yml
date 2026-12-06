@@ -40,6 +40,8 @@ jobs:
 
       - name: Verify test suite, budgets, and public-boundary gate
         if: steps.meta.outputs.exists == 'false'
+        env:
+          CONTEXTUATE_BOUNDARY_DENYLIST: ${{ secrets.CONTEXTUATE_BOUNDARY_DENYLIST }}
         run: |
           npm test
           npm run check:budgets

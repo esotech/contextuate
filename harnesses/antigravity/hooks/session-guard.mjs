@@ -36,7 +36,7 @@ import { pathToFileURL } from 'node:url';
 const SILENT_BYPASS_PREFIXES = ['/compact', '/btw'];
 const FORCE_OVERRIDE_PREFIXES = ['!force', '--force', '/continue'];
 const HEAD_READ_BYTES = 8192;
-const TAIL_READ_BYTES = 65536;
+const TAIL_READ_WINDOWS = [65536, 262144, 1048576];
 const MAX_STATE_ENTRIES = 200;
 const SUBAGENT_SENDER_RE =
   /sender=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -112,21 +112,63 @@ function isSubagentTranscript(filePath, payload) {
   return false;
 }
 
+function parsePlannerLine(line) {
+  if (!line || !line.includes('"PLANNER_RESPONSE"')) return null;
+  let obj;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!obj || obj.type !== 'PLANNER_RESPONSE') return null;
+  const ts = obj.created_at;
+  if (!ts || typeof ts !== 'string') return null;
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) return null;
+  const inp = Math.trunc(Number(obj.input_tokens) || 0);
+  const cr = Math.trunc(Number(obj.cache_read_tokens) || 0);
+  const stepRaw = obj.step_index;
+  const stepIndex =
+    stepRaw !== undefined && stepRaw !== null && Number.isFinite(Number(stepRaw))
+      ? Math.trunc(Number(stepRaw))
+      : -1;
+  return {
+    step_index: stepIndex,
+    created_at_epoch: ms / 1000,
+    context_tokens: inp + cr,
+    model: String(obj.model || ''),
+  };
+}
+
 function readLastPlannerStep(filePath) {
-  let chunk;
   let fd;
   try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size === 0) return null;
-    const readLen = Math.min(stat.size, TAIL_READ_BYTES);
-    const startPos = stat.size - readLen;
     fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(readLen);
-    const bytesRead = fs.readSync(fd, buf, 0, readLen, startPos);
-    chunk = buf.subarray(0, bytesRead).toString('utf8');
-    if (startPos > 0) {
-      const firstNl = chunk.indexOf('\n');
-      chunk = firstNl >= 0 ? chunk.slice(firstNl + 1) : '';
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0) return null;
+
+    let prevLen = 0;
+    for (const win of TAIL_READ_WINDOWS) {
+      const readLen = Math.min(stat.size, win);
+      if (readLen <= prevLen) break;
+      prevLen = readLen;
+
+      const startPos = stat.size - readLen;
+      const buf = Buffer.allocUnsafe(readLen);
+      const bytesRead = fs.readSync(fd, buf, 0, readLen, startPos);
+      let chunk = buf.subarray(0, bytesRead).toString('utf8');
+      if (startPos > 0) {
+        const firstNl = chunk.indexOf('\n');
+        chunk = firstNl >= 0 ? chunk.slice(firstNl + 1) : '';
+      }
+
+      const lines = chunk.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const parsed = parsePlannerLine(lines[i]);
+        if (parsed) return parsed;
+      }
+
+      if (readLen >= stat.size) break;
     }
   } catch {
     return null;
@@ -136,36 +178,6 @@ function readLastPlannerStep(filePath) {
         fs.closeSync(fd);
       } catch {}
     }
-  }
-
-  const lines = chunk.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (!line || !line.includes('"PLANNER_RESPONSE"')) continue;
-    let obj;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!obj || obj.type !== 'PLANNER_RESPONSE') continue;
-    const ts = obj.created_at;
-    if (!ts || typeof ts !== 'string') continue;
-    const ms = Date.parse(ts);
-    if (!Number.isFinite(ms)) continue;
-    const inp = Math.trunc(Number(obj.input_tokens) || 0);
-    const cr = Math.trunc(Number(obj.cache_read_tokens) || 0);
-    const stepRaw = obj.step_index;
-    const stepIndex =
-      stepRaw !== undefined && stepRaw !== null && Number.isFinite(Number(stepRaw))
-        ? Math.trunc(Number(stepRaw))
-        : -1;
-    return {
-      step_index: stepIndex,
-      created_at_epoch: ms / 1000,
-      context_tokens: inp + cr,
-      model: String(obj.model || ''),
-    };
   }
   return null;
 }

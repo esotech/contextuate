@@ -10,17 +10,42 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const IGNORE_DIRS = new Set(['.git', 'node_modules', '.cache', '__pycache__']);
 const BINARY_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.pdf', '.woff2']);
 
-// Forbidden private/internal company products, internal CLIs, personal fleet hostnames,
-// internal domains, private LAN IPs, and personal home paths.
-// Constructed as regexes so this gate catches any accidental leakage in public files.
-const FORBIDDEN_PATTERNS = [
-  { label: 'internal company product/CLI', re: /\b(tldcrm|tldialer|tldtoolkit|tldterraform|tldnode|tldnxs|ecli|chiron)\b/i },
-  { label: 'personal fleet hostnames', re: /\b(bolcain|teallach|faelan|briocht|scath|croi)\b/i },
-  { label: 'personal fleet tooling/domains', re: /\b(triur|antriurd|tairseach|tuath|naonur|faire|gei\.lt)\b/i },
+// Generic public-boundary checks only; private/company-specific patterns
+// are supplied via the CONTEXTUATE_BOUNDARY_DENYLIST environment variable / CI secret.
+const BASE_FORBIDDEN_PATTERNS = [
   { label: 'private LAN IP', re: /\b192\.168\.\d{1,3}\.\d{1,3}\b/ },
   { label: 'personal macOS/Linux home path', re: /\/Users\/[a-z0-9_-]+\/|~\/Shared\/|~\/environment\//i },
   { label: 'retired v2 artifacts', re: /\b(SIBYL|documentation-expert)\b/ },
 ];
+
+export function parseExtraDenylist(raw = '') {
+  const entries = String(raw || '')
+    .split(/\r?\n|,/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('#'));
+
+  const patterns = [];
+  for (const entry of entries) {
+    const regexLiteral = entry.match(/^\/(.+)\/([gimsuy]*)$/);
+    if (regexLiteral) {
+      patterns.push({
+        label: 'custom boundary denylist',
+        re: new RegExp(regexLiteral[1], regexLiteral[2] || 'i'),
+      });
+      continue;
+    }
+    const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    patterns.push({
+      label: 'custom boundary denylist',
+      re: new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`, 'i'),
+    });
+  }
+  return patterns;
+}
+
+function getForbiddenPatterns(env = process.env) {
+  return [...BASE_FORBIDDEN_PATTERNS, ...parseExtraDenylist(env.CONTEXTUATE_BOUNDARY_DENYLIST)];
+}
 
 function walkRepo(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -41,6 +66,7 @@ function walkRepo(dir, out = []) {
 test('public-boundary: zero private, internal company, or personal fleet identifiers in repository', () => {
   const selfPath = path.resolve(fileURLToPath(import.meta.url));
   const files = walkRepo(REPO_ROOT).filter((f) => path.resolve(f) !== selfPath);
+  const patterns = getForbiddenPatterns(process.env);
   const violations = [];
 
   for (const full of files) {
@@ -50,7 +76,7 @@ test('public-boundary: zero private, internal company, or personal fleet identif
     const lines = text.split('\n');
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      for (const { label, re } of FORBIDDEN_PATTERNS) {
+      for (const { label, re } of patterns) {
         if (rel === 'CHANGELOG.md' && label === 'retired v2 artifacts') continue;
         const m = line.match(re);
         if (m) {
@@ -65,4 +91,21 @@ test('public-boundary: zero private, internal company, or personal fleet identif
     [],
     `Public-boundary gate failed with ${violations.length} violation(s):\n${violations.join('\n')}`
   );
+});
+
+test('public-boundary: parses CONTEXTUATE_BOUNDARY_DENYLIST literal and regex patterns', () => {
+  const raw = [
+    '# comment line should be ignored',
+    '',
+    'canary-secret-token, canary.internal',
+    '/canary_regex_[0-9]+/i',
+  ].join('\n');
+
+  const patterns = parseExtraDenylist(raw);
+  assert.equal(patterns.length, 3);
+  assert.equal(patterns[0].re.test('found canary-secret-token in config'), true);
+  assert.equal(patterns[0].re.test('canary-secret-token-extra'), false);
+  assert.equal(patterns[1].re.test('https://canary.internal/api'), true);
+  assert.equal(patterns[2].re.test('CANARY_REGEX_42'), true);
+  assert.equal(patterns[2].re.test('canary_regex_none'), false);
 });
