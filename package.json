@@ -1,6 +1,6 @@
 {
   "name": "@esotech/contextuate",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Deterministic lifecycle hooks, context budget checks, prompt-cache optimization, and modular per-harness adapters for AI coding assistants.",
   "type": "module",
   "engines": {
