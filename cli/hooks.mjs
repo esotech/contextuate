@@ -40,14 +40,20 @@ function safeRealpath(p) {
 export function isNodeInNonInteractivePath({ env, execPath = process.execPath } = {}) {
   try {
     if (process.platform === 'win32') {
-      const out = execFileSync('cmd', ['/c', 'where node'], {
+      const whereExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe');
+      const defaultPathext = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
+      const probeEnv = env
+        ? { PATHEXT: defaultPathext, ...env }
+        : { ...process.env, PATHEXT: defaultPathext };
+      const out = execFileSync(whereExe, ['$PATH:node'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 2000,
         encoding: 'utf8',
-        ...(env ? { env } : {}),
+        env: probeEnv,
       });
       const first = (out || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-      return Boolean(first);
+      if (!first) return false;
+      return safeRealpath(first).toLowerCase() === safeRealpath(execPath).toLowerCase();
     }
     // Probe with a minimal system PATH instead of inheriting the caller's
     // interactive shell PATH (nvm/fnm/volta/asdf/mise shims are absent in
@@ -83,14 +89,35 @@ export function detectHarnesses(homeDir = os.homedir()) {
   return detected;
 }
 
-function antigravityPaths(homeDir, { isDefaultHome = false, nodeInPath = true } = {}) {
-  const configDir = path.join(homeDir, '.gemini', 'config');
-  const scriptPath = path.join(configDir, 'scripts', 'session-guard.mjs');
-  const legacyScriptPath = path.join(configDir, 'scripts', 'session-guard.py');
-  const hooksJson = path.join(configDir, 'hooks.json');
-  const nodeBin = nodeInPath ? 'node' : quoteIfNeeded(process.execPath);
-  const scriptRef = isDefaultHome ? '~/.gemini/config/scripts/session-guard.mjs' : `"${scriptPath}"`;
-  const command = `${nodeBin} ${scriptRef}`;
+export function antigravityPaths(
+  homeDir,
+  {
+    isDefaultHome = false,
+    nodeInPath = true,
+    platform = process.platform,
+    execPath = process.execPath,
+  } = {}
+) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const configDir = pathMod.join(homeDir, '.gemini', 'config');
+  const scriptPath = pathMod.join(configDir, 'scripts', 'session-guard.mjs');
+  const legacyScriptPath = pathMod.join(configDir, 'scripts', 'session-guard.py');
+  const hooksJson = pathMod.join(configDir, 'hooks.json');
+  const nodeBin = nodeInPath ? 'node' : quoteIfNeeded(execPath);
+  // cmd.exe on Windows does not expand `~` in arguments, so always emit a
+  // quoted absolute script path on win32 even when installing to default home.
+  const scriptRef =
+    isDefaultHome && platform !== 'win32'
+      ? '~/.gemini/config/scripts/session-guard.mjs'
+      : `"${scriptPath}"`;
+  // Under raw Windows `cmd /c <command>`, a command starting AND ending with `"`
+  // has its outer quotes stripped by cmd.exe. Prefixing `call ` prevents quote
+  // stripping under both raw `cmd /c` and `cmd /d /s /c`.
+  const rawCommand = `${nodeBin} ${scriptRef}`;
+  const command =
+    platform === 'win32' && nodeBin.startsWith('"') && scriptRef.endsWith('"')
+      ? `call ${rawCommand}`
+      : rawCommand;
   return { configDir, scriptPath, legacyScriptPath, hooksJson, command };
 }
 
@@ -240,7 +267,15 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
       );
     }
 
-    const ok = scriptMatches && hookRegistered && !legacyScriptExists && !legacyHookPresent;
+    const hasWindowsTilde =
+      process.platform === 'win32' && /(?:^|[\s"'])~[/\\]/.test(registeredCommand);
+    if (hasWindowsTilde) {
+      warnings.push(
+        'Windows hook command uses `~/` which cmd.exe does not expand; run `contextuate hooks install --harness antigravity` to write an absolute Windows script path'
+      );
+    }
+
+    const ok = scriptMatches && hookRegistered && !legacyScriptExists && !legacyHookPresent && !hasWindowsTilde;
     const warnSuffix = warnings.length ? ` [warn: ${warnings.join('; ')}]` : '';
     return {
       harness: 'antigravity',
@@ -250,11 +285,12 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
       hookRegistered,
       legacyScriptExists,
       legacyHookPresent,
+      hasWindowsTilde,
       nodeInPath,
       warnings,
       message: ok
         ? `antigravity: session-guard.mjs installed and registered in "${AGY_GROUP_NAME}" (${hooksJson})${warnSuffix}`
-        : `antigravity: drift detected (scriptExists=${scriptExists}, scriptMatches=${scriptMatches}, hookRegistered=${hookRegistered}, legacyScriptExists=${legacyScriptExists}, legacyHookPresent=${legacyHookPresent})${warnSuffix}`,
+        : `antigravity: drift detected (scriptExists=${scriptExists}, scriptMatches=${scriptMatches}, hookRegistered=${hookRegistered}, legacyScriptExists=${legacyScriptExists}, legacyHookPresent=${legacyHookPresent}, hasWindowsTilde=${hasWindowsTilde})${warnSuffix}`,
     };
   }
 

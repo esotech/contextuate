@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { runLinkAgents } from '../cli/link-agents.mjs';
 import { runCheckBudgets } from '../cli/check-budgets.mjs';
 import { runDebtSweep } from '../cli/debt-sweep.mjs';
 import { runIndexRepo } from '../cli/index-repo.mjs';
-import { isNodeInNonInteractivePath, runHooks } from '../cli/hooks.mjs';
+import { antigravityPaths, isNodeInNonInteractivePath, runHooks } from '../cli/hooks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -503,6 +503,125 @@ test('isNodeInNonInteractivePath probes minimal system PATH and verifies it matc
     process.env.PATH = prevPath;
     fs.rmSync(emptyDir, { recursive: true, force: true });
     fs.rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+test('antigravityPaths emits cmd.exe-safe paths on win32 and preserves ~/ on POSIX', () => {
+  const posixDefault = antigravityPaths('/home/alice', {
+    isDefaultHome: true,
+    nodeInPath: true,
+    platform: 'linux',
+    execPath: '/usr/bin/node',
+  });
+  assert.equal(posixDefault.command, 'node ~/.gemini/config/scripts/session-guard.mjs');
+
+  const winDefaultNodeInPath = antigravityPaths('C:\\Users\\Alice', {
+    isDefaultHome: true,
+    nodeInPath: true,
+    platform: 'win32',
+    execPath: 'D:\\nvm\\nodejs\\node.exe',
+  });
+  assert.equal(
+    winDefaultNodeInPath.command,
+    'node "C:\\Users\\Alice\\.gemini\\config\\scripts\\session-guard.mjs"'
+  );
+
+  const winUnquotedPinnedNode = antigravityPaths('C:\\Users\\Alice', {
+    isDefaultHome: true,
+    nodeInPath: false,
+    platform: 'win32',
+    execPath: 'D:\\nvm\\nodejs\\node.exe',
+  });
+  assert.equal(
+    winUnquotedPinnedNode.command,
+    'D:\\nvm\\nodejs\\node.exe "C:\\Users\\Alice\\.gemini\\config\\scripts\\session-guard.mjs"'
+  );
+
+  const winBothQuoted = antigravityPaths('C:\\Users\\Jane Doe', {
+    isDefaultHome: true,
+    nodeInPath: false,
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+  });
+  assert.equal(
+    winBothQuoted.command,
+    'call "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Jane Doe\\.gemini\\config\\scripts\\session-guard.mjs"'
+  );
+});
+
+test('Windows hooks verify realpath execPath parity, raw cmd /c execution, and ~/ drift detection', () => {
+  if (process.platform !== 'win32') return;
+  const emptyDir = makeTempDir('ctx-win-empty-path-');
+  const fakeBin = makeTempDir('ctx-win-fake-node-');
+  const fakeHome = makeTempDir('ctx win home with spaces-');
+  const prevCfgPath = process.env.CONTEXTUATE_CONFIG_PATH;
+  process.env.CONTEXTUATE_CONFIG_PATH = path.join(fakeHome, '.contextuate', 'config.json');
+  try {
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: emptyDir } }), false);
+    assert.equal(
+      isNodeInNonInteractivePath({ env: { PATH: path.dirname(process.execPath) } }),
+      true
+    );
+    fs.writeFileSync(path.join(fakeBin, 'node.cmd'), '@echo off\r\nexit /b 0\r\n', 'utf8');
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: fakeBin } }), false);
+
+    const hooksDir = path.join(fakeHome, '.gemini', 'config');
+    const hooksJson = path.join(hooksDir, 'hooks.json');
+    const scriptPath = path.join(hooksDir, 'scripts', 'session-guard.mjs');
+
+    for (const nodeInPath of [true, false]) {
+      const inst = runHooks('install', {
+        harness: 'antigravity',
+        homeDir: fakeHome,
+        checkNodePath: () => nodeInPath,
+        quiet: true,
+      });
+      assert.equal(inst.ok, true);
+      const parsed = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
+      const cmd = parsed['session-guard'].PreInvocation[0].command;
+      const res = spawnSync('cmd.exe', ['/c', cmd], {
+        cwd: hooksDir,
+        input: '{}',
+        encoding: 'utf8',
+        windowsVerbatimArguments: true,
+      });
+      assert.equal(res.status, 0, `raw cmd /c failed for [${cmd}]: ${res.stderr}`);
+      assert.equal(res.stdout.trim(), '{}');
+    }
+
+    // Explicitly verify `call "<execPath>" "<scriptPath>"` form (used when node.exe path has spaces)
+    const callCmd = `call "${process.execPath}" "${scriptPath}"`;
+    const callRes = spawnSync('cmd.exe', ['/c', callCmd], {
+      cwd: hooksDir,
+      input: '{}',
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+    });
+    assert.equal(callRes.status, 0, `raw cmd /c failed for [${callCmd}]: ${callRes.stderr}`);
+    assert.equal(callRes.stdout.trim(), '{}');
+
+    // Legacy Windows ~/ command must fail check with a cmd.exe drift warning
+    const tildeCfg = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
+    tildeCfg['session-guard'].PreInvocation[0].command = 'node ~/.gemini/config/scripts/session-guard.mjs';
+    fs.writeFileSync(hooksJson, JSON.stringify(tildeCfg, null, 2) + '\n', 'utf8');
+    const chk = runHooks('check', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(chk.ok, false);
+    assert.equal(chk.results[0].hasWindowsTilde, true);
+    assert.ok(chk.results[0].warnings.some((w) => w.includes('cmd.exe')));
+  } finally {
+    if (prevCfgPath === undefined) {
+      delete process.env.CONTEXTUATE_CONFIG_PATH;
+    } else {
+      process.env.CONTEXTUATE_CONFIG_PATH = prevCfgPath;
+    }
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(fakeBin, { recursive: true, force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 
