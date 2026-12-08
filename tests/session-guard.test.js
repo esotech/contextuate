@@ -535,3 +535,26 @@ test('!fork stacks blocked prompts without losing earlier ones and emits clickab
     fx.cleanup();
   }
 });
+
+test('PreToolUse tamper guard blocks subagents from running contextuate config or hooks uninstall', () => {
+  const denyCfg = evaluate({
+    hookEventName: 'PreToolUse',
+    isSubagent: true,
+    toolCall: {
+      name: 'run_command',
+      args: { CommandLine: 'ctxu8 config disable hooks.sessionGuard.settings.modelGuard' },
+    },
+  });
+  assert.equal(denyCfg.decision, 'deny');
+  assert.match(denyCfg.reason, /Tamper guard/);
+
+  const denyUninstall = evaluate({
+    hookEventName: 'PreToolUse',
+    isSubagent: true,
+    toolCall: {
+      name: 'run_command',
+      args: { CommandLine: 'contextuate hooks uninstall --harness antigravity' },
+    },
+  });
+  assert.equal(denyUninstall.decision, 'deny');
+});

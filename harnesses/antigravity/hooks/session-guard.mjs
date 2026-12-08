@@ -49,6 +49,8 @@ const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
 const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|xhigh)/i;
 const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
+const GUARD_PROTECTED_CLI_RE =
+  /\b(?:contextuate|ctxu8)(?:\.mjs|\.cmd)?\s+(?:config\b|hooks\s+uninstall\b)/i;
 
 function isCarbonHighModel(modelName) {
   return CARBON_HIGH_RE.test(String(modelName || ''));
@@ -416,7 +418,8 @@ function isProtectedGuardTarget(name, args) {
     return GUARD_PROTECTED_RE.test(norm(args.Path || args.path));
   }
   if (name === 'run_command') {
-    return GUARD_PROTECTED_RE.test(norm(args.CommandLine || args.command));
+    const cmdStr = norm(args.CommandLine || args.command);
+    return GUARD_PROTECTED_RE.test(cmdStr) || GUARD_PROTECTED_CLI_RE.test(cmdStr);
   }
   return false;
 }
