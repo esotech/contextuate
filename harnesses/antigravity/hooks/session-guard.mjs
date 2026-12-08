@@ -28,11 +28,12 @@
  *   - Fails open (`{}`) on any unexpected error so work is never wedged.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SILENT_BYPASS_PREFIXES = ['/compact', '/btw', '/handoff'];
 const FORCE_OVERRIDE_PREFIXES = ['!force', '--force', '/continue'];
@@ -415,49 +416,132 @@ export function invokeForkCli(conversationId, prompt, options = {}) {
   return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'CLI unavailable' };
 }
 
-function buildAgentForkStep({ conversationId, prompt, blockedPrompts, extraNote, execDir, promptFile }) {
-  const safeId = String(conversationId || 'session').replace(/[^a-zA-Z0-9._-]/g, '_');
-  const filePath = promptFile || path.join(os.tmpdir(), `ctxu8-fork-${safeId}.md`);
-  let wroteFile = false;
+function sleepSync(ms) {
   try {
-    fs.writeFileSync(filePath, `${prompt}\n`, { encoding: 'utf8', mode: 0o600 });
-    wroteFile = true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
-    wroteFile = false;
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // Fallback busy-wait only if SharedArrayBuffer is unavailable.
+    }
+  }
+}
+
+export function resolveCliSurfaceContext(transcriptPath, conversationId) {
+  const norm = String(transcriptPath || '').replace(/\\/g, '/');
+  const marker = '/antigravity-cli/';
+  const idx = norm.indexOf(marker);
+  if (idx === -1) return null;
+  const appDataDir = norm.slice(0, idx + marker.length - 1);
+  const result = { appDataDir, projectId: '', cwd: '' };
+  if (!conversationId) return result;
+
+  const dbPath = path.join(appDataDir, 'conversation_summaries.db');
+  if (!fs.existsSync(dbPath)) return result;
+  try {
+    const require = createRequire(import.meta.url);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db
+        .prepare('SELECT project_id, workspace_uris FROM conversation_summaries WHERE conversation_id = ?')
+        .get(conversationId);
+      if (row) {
+        if (row.project_id) result.projectId = String(row.project_id).trim();
+        if (row.workspace_uris) {
+          const uris = JSON.parse(String(row.workspace_uris));
+          if (Array.isArray(uris) && uris.length > 0 && typeof uris[0] === 'string') {
+            result.cwd = uris[0].startsWith('file://') ? fileURLToPath(uris[0]) : uris[0];
+          }
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Best-effort lookup; fall back to default project/cwd if unavailable.
+  }
+  return result;
+}
+
+export function invokeAgyCliFork({ prompt, projectId = '', cwd = '', model = 'gemini-4-neon-medium', options = {} }) {
+  const platform = options.platform || process.platform;
+  const home = options.home || os.homedir();
+  const candidates = options.agyBins || (
+    platform === 'win32'
+      ? ['agy.exe', 'agy', path.join(home, '.local', 'bin', 'agy.exe')]
+      : [
+          path.join(home, '.local', 'bin', 'agy'),
+          '/usr/local/bin/agy',
+          '/opt/homebrew/bin/agy',
+          'agy',
+        ]
+  );
+
+  const agyBin = candidates.find((bin) => !path.isAbsolute(bin) || fs.existsSync(bin));
+  if (!agyBin) {
+    return { ok: false, error: 'agy binary not found' };
   }
 
-  const binPrefix =
-    process.platform === 'win32'
-      ? (execDir ? `"${path.join(execDir, 'ctxu8.cmd')}"` : 'ctxu8')
-      : (execDir ? `PATH="${execDir}:$PATH" ctxu8` : 'ctxu8');
-  const copyCmd = wroteFile
-    ? `${binPrefix} agy conversation copy ${conversationId} --model neon --thinking medium --prompt-file "${filePath}" --json`
-    : `${binPrefix} agy conversation copy ${conversationId} --model neon --thinking medium --prompt "<handoff prompt>" --json`;
-  const countNote = blockedPrompts.length
-    ? ` (${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} included in the handoff prompt.)`
-    : '';
-  const extraLine = extraNote
-    ? `\n- User note after \`!fork\`: ${extraNote} (honor any model/thinking/project override requested).`
-    : '';
+  const args = ['-p', prompt, '--model', model, '--output-format', 'stream-json'];
+  if (projectId) args.push('--project', projectId);
 
-  const instruction =
-    `The user explicitly invoked \`!fork\`. Do NOT ask for confirmation and do NOT perform any other work in this thread.\n` +
-    `Immediately run this command via \`run_command\` (where ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are available):\n\n` +
-    `\`\`\`bash\n${copyCmd}\n\`\`\`\n` +
-    `${extraLine}\n` +
-    `Then reply ONLY with:\n` +
-    `**Forked to a fresh thread:** [Open handoff thread](conversation://<newConversationId>)${countNote}` +
-    (wroteFile ? '' : `\n\nUse this exact handoff prompt:\n\n\`\`\`markdown\n${prompt}\n\`\`\``);
+  const runSpawn = options.spawn || spawn;
+  const pollMs = options.pollMs ?? 50;
+  const timeoutMs = options.timeoutMs ?? 6000;
+  const outFile = path.join(os.tmpdir(), `ctxu8-agy-fork-${process.pid}-${Date.now()}.jsonl`);
 
-  return {
-    injectSteps: [
-      {
-        systemMessage: {
-          systemMessage: instruction,
-        },
-      },
-    ],
-  };
+  let outFd = null;
+  try {
+    outFd = fs.openSync(outFile, 'w', 0o600);
+    const spawnOpts = {
+      detached: true,
+      stdio: ['ignore', outFd, 'ignore'],
+      ...(cwd && fs.existsSync(cwd) ? { cwd } : {}),
+    };
+    const child = runSpawn(agyBin, args, spawnOpts);
+    if (child && typeof child.unref === 'function') child.unref();
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const content = fs.readFileSync(outFile, 'utf8');
+        for (const line of content.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const evt = JSON.parse(trimmed);
+            const newId =
+              evt.conversation_id ||
+              (evt.result && evt.result.conversation_id) ||
+              (evt.step_update && evt.step_update.conversation_id);
+            if (newId) {
+              return { ok: true, newConversationId: String(newId) };
+            }
+          } catch {
+            // Incomplete JSON line; keep waiting.
+          }
+        }
+      } catch {
+        // Ignore transient read errors while child starts.
+      }
+      if (child && child.exitCode !== null && child.exitCode !== undefined) {
+        break;
+      }
+      sleepSync(pollMs);
+    }
+    return { ok: false, error: 'timed out waiting for agy init conversation_id' };
+  } catch (err) {
+    return { ok: false, error: err ? String(err.message || err) : 'agy spawn failed' };
+  } finally {
+    if (outFd !== null) {
+      try {
+        fs.closeSync(outFd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
 }
 
 function makeTerminate(message) {
@@ -631,7 +715,6 @@ export function evaluate(payload, options = {}) {
       (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim() &&
         (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
     );
-    const canDirectFork = Boolean(options.forkConversation) || hasDirectLsEnv;
 
     clearBlockedPrompts(entry);
     delete entry.pending_stale_step;
@@ -642,19 +725,28 @@ export function evaluate(payload, options = {}) {
     state[convId] = entry;
     saveState(statePath, state);
 
-    if (!canDirectFork) {
-      return buildAgentForkStep({
-        conversationId: convId,
-        prompt,
-        blockedPrompts,
-        extraNote,
-        execDir: options.execDir || path.dirname(process.execPath),
-        promptFile: options.forkPromptFile,
-      });
+    let res = null;
+    if (options.forkConversation) {
+      res = options.forkConversation(convId, prompt);
+    } else if (hasDirectLsEnv) {
+      res = invokeForkCli(convId, prompt);
+    } else {
+      const cliCtx = resolveCliSurfaceContext(transcriptRaw, convId);
+      if (cliCtx) {
+        const agyForkFn = options.agyFork || invokeAgyCliFork;
+        res = agyForkFn({
+          prompt,
+          projectId: cliCtx.projectId,
+          cwd: cliCtx.cwd,
+          options: options.agyForkOptions || {},
+        });
+      } else {
+        res = {
+          ok: false,
+          error: 'ANTIGRAVITY_LS_ADDRESS/ANTIGRAVITY_CSRF_TOKEN are not exposed to PreInvocation hooks on this surface',
+        };
+      }
     }
-
-    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
-    const res = forkFn(convId, prompt);
 
     if (res && res.ok && res.newConversationId) {
       const countNote = blockedPrompts.length
@@ -666,7 +758,7 @@ export function evaluate(payload, options = {}) {
       );
     }
     return makeTerminate(
-      `Could not auto-fork via \`ctxu8 agy conversation copy\` (${(res && res.error) || 'unknown error'}).\n\n` +
+      `Could not auto-fork (${(res && res.error) || 'unknown error'}).\n\n` +
         `Start a fresh thread manually on **Gemini 4 Neon (Medium)** and paste:\n\n\`\`\`markdown\n${prompt}\n\`\`\``
     );
   }

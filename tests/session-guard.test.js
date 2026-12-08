@@ -4,9 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
-import { evaluate, invokeForkCli } from '../harnesses/antigravity/hooks/session-guard.mjs';
+import {
+  evaluate,
+  invokeAgyCliFork,
+  invokeForkCli,
+  resolveCliSurfaceContext,
+} from '../harnesses/antigravity/hooks/session-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOOK_PATH = path.resolve(__dirname, '..', 'harnesses', 'antigravity', 'hooks', 'session-guard.mjs');
@@ -599,43 +605,104 @@ test('invokeForkCli passes shell:true for .cmd on win32 and prepends execDir to 
   assert.ok(calls[0].opts.env.PATH.startsWith('/fake/node/bin' + path.delimiter));
 });
 
-test('!fork delegates to agent via systemMessage when LS env vars are absent in PreInvocation', () => {
-  const fx = makeFixture();
+test('resolveCliSurfaceContext reads project_id and workspace cwd for antigravity-cli only', () => {
+  const desktopCtx = resolveCliSurfaceContext('/home/alice/.gemini/antigravity/brain/c1/.system_generated/logs/transcript_full.jsonl', 'c1');
+  assert.equal(desktopCtx, null);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-cli-surface-'));
+  try {
+    const cliDir = path.join(root, '.gemini', 'antigravity-cli');
+    fs.mkdirSync(cliDir, { recursive: true });
+    const dbPath = path.join(cliDir, 'conversation_summaries.db');
+    const wsPath = path.join(root, 'workspace');
+    fs.mkdirSync(wsPath, { recursive: true });
+    const wsUri = pathToFileURL(wsPath).href;
+
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT, workspace_uris TEXT)');
+    db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)').run(
+      'conv-cli-1',
+      'proj-uuid-123',
+      JSON.stringify([wsUri])
+    );
+    db.close();
+
+    const transcript = path.join(cliDir, 'brain', 'conv-cli-1', '.system_generated', 'logs', 'transcript_full.jsonl');
+    const ctx = resolveCliSurfaceContext(transcript, 'conv-cli-1');
+    assert.equal(ctx.projectId, 'proj-uuid-123');
+    assert.equal(ctx.cwd, wsPath);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('!fork uses agy CLI fork at 0 tokens on antigravity-cli when LS env vars are absent', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-agy-fork-'));
   const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   delete process.env.ANTIGRAVITY_LS_ADDRESS;
   delete process.env.ANTIGRAVITY_CSRF_TOKEN;
-  const promptFile = path.join(path.dirname(fx.statePath), 'fork-prompt.md');
   try {
-    writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
+    const cliDir = path.join(root, '.gemini', 'antigravity-cli');
+    const logDir = path.join(cliDir, 'brain', 'conv-agy-1', '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const transcript = path.join(logDir, 'transcript_full.jsonl');
+    const statePath = path.join(root, 'state.json');
+    const now = 1_800_000_000;
+    writeTranscript(transcript, { stepIdx: 40, createdEpoch: now - 4000, inp: 10000, cr: 160000 });
+
     const base = {
-      conversationId: 'conv-delegate-fork',
-      transcriptPath: fx.transcript,
+      conversationId: 'conv-agy-1',
+      transcriptPath: transcript,
       invocationNum: 1,
     };
     const stop1 = evaluate(
       { ...base, lastUserInput: 'Verify npm publish status' },
-      { now: fx.now, statePath: fx.statePath }
+      { now, statePath }
     );
     assert.equal(stop1.terminationBehavior, 'terminate');
 
+    let captured = null;
     const res = evaluate(
-      { ...base, lastUserInput: '!fork use hydrogen high' },
-      { now: fx.now + 5, statePath: fx.statePath, forkPromptFile: promptFile, execDir: '/opt/node/bin' }
+      { ...base, lastUserInput: '!fork' },
+      {
+        now: now + 5,
+        statePath,
+        agyFork: (params) => {
+          captured = params;
+          return { ok: true, newConversationId: 'agy-fresh-999' };
+        },
+      }
     );
-    assert.equal(res.terminationBehavior, undefined);
-    assert.equal(res.injectSteps.length, 1);
-    const sysMsg = res.injectSteps[0].systemMessage.systemMessage;
-    assert.match(sysMsg, /ctxu8 agy conversation copy conv-delegate-fork/);
-    assert.match(sysMsg, /--prompt-file/);
-    assert.match(sysMsg, /use hydrogen high/);
-    assert.ok(fs.existsSync(promptFile));
-    const promptBody = fs.readFileSync(promptFile, 'utf8');
-    assert.match(promptBody, /Verify npm publish status/);
-    assert.match(promptBody, /conversation:\/\/conv-delegate-fork/);
+    assert.equal(res.terminationBehavior, 'terminate');
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /conversation:\/\/agy-fresh-999/);
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /0 tokens spent here/);
+    assert.match(captured.prompt, /Verify npm publish status/);
+    assert.match(captured.prompt, /conversation:\/\/conv-agy-1/);
   } finally {
     if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
     if (prevCsrf !== undefined) process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
-    fx.cleanup();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('invokeAgyCliFork reads init conversation_id from stream-json stdout', () => {
+  if (process.platform === 'win32') return;
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-fake-agy-'));
+  try {
+    const fakeAgy = path.join(tmpBin, 'agy');
+    fs.writeFileSync(
+      fakeAgy,
+      `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ event: "init", conversation_id: "stream-id-777" }) + "\\n");\n`,
+      { mode: 0o755 }
+    );
+    const res = invokeAgyCliFork({
+      prompt: 'handoff prompt',
+      projectId: 'proj-1',
+      options: { agyBins: [fakeAgy], timeoutMs: 3000 },
+    });
+    assert.deepEqual(res, { ok: true, newConversationId: 'stream-id-777' });
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
   }
 });
