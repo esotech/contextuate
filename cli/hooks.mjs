@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureUserConfig } from './runtime-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -26,22 +27,43 @@ function quoteIfNeeded(value) {
   return /\s/.test(value) ? `"${value}"` : value;
 }
 
-export function isNodeInNonInteractivePath() {
+const POSIX_SYSTEM_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+
+function safeRealpath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export function isNodeInNonInteractivePath({ env, execPath = process.execPath } = {}) {
   try {
     if (process.platform === 'win32') {
       const out = execFileSync('cmd', ['/c', 'where node'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 2000,
         encoding: 'utf8',
+        ...(env ? { env } : {}),
       });
-      return Boolean(out && out.trim());
+      const first = (out || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      return Boolean(first);
     }
-    const out = execFileSync('sh', ['-c', 'command -v node'], {
+    // Probe with a minimal system PATH instead of inheriting the caller's
+    // interactive shell PATH (nvm/fnm/volta/asdf/mise shims are absent in
+    // GUI/daemon non-interactive hook runners). Also verify the system `node`
+    // matches the active `execPath` so version-manager installs pin their own
+    // Node binary rather than accidentally hitting a different system Node.
+    const probeEnv = env || { PATH: POSIX_SYSTEM_PATH };
+    const out = execFileSync('/bin/sh', ['-c', 'command -v node'], {
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 2000,
       encoding: 'utf8',
+      env: probeEnv,
     });
-    return Boolean(out && out.trim());
+    const resolved = (out || '').trim();
+    if (!resolved) return false;
+    return safeRealpath(resolved) === safeRealpath(execPath);
   } catch {
     return false;
   }
@@ -146,7 +168,26 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
     } else {
       list.push(entry);
     }
+
+    if (!Array.isArray(cfg[AGY_GROUP_NAME].PreToolUse)) {
+      cfg[AGY_GROUP_NAME].PreToolUse = [];
+    }
+    const toolList = cfg[AGY_GROUP_NAME].PreToolUse;
+    const toolEntry = {
+      matcher: 'invoke_subagent|swarm|write_file|edit_file|run_command',
+      hooks: [{ type: 'command', command, timeout: 5 }],
+    };
+    const existingToolIdx = toolList.findIndex(
+      (g) => g && Array.isArray(g.hooks) && g.hooks.some(isAnySessionGuardEntry)
+    );
+    if (existingToolIdx >= 0) {
+      toolList[existingToolIdx] = toolEntry;
+    } else {
+      toolList.push(toolEntry);
+    }
+
     writeJsonPretty(hooksJson, cfg);
+    ensureUserConfig();
 
     if (!nodeInPath) {
       warnings.push(
@@ -232,6 +273,20 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
       const cfg = readJsonSafe(hooksJson, {});
       let changed = false;
 
+      if (Array.isArray(cfg?.[AGY_GROUP_NAME]?.PreToolUse)) {
+        const before = cfg[AGY_GROUP_NAME].PreToolUse.length;
+        cfg[AGY_GROUP_NAME].PreToolUse = cfg[AGY_GROUP_NAME].PreToolUse.filter(
+          (g) => !(g && Array.isArray(g.hooks) && g.hooks.some(isAnySessionGuardEntry))
+        );
+        if (cfg[AGY_GROUP_NAME].PreToolUse.length < before) {
+          removedEntry = true;
+          changed = true;
+          if (cfg[AGY_GROUP_NAME].PreToolUse.length === 0) {
+            delete cfg[AGY_GROUP_NAME].PreToolUse;
+          }
+        }
+      }
+
       if (Array.isArray(cfg?.[AGY_GROUP_NAME]?.PreInvocation)) {
         const before = cfg[AGY_GROUP_NAME].PreInvocation.length;
         cfg[AGY_GROUP_NAME].PreInvocation = cfg[AGY_GROUP_NAME].PreInvocation.filter(
@@ -242,11 +297,14 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
           changed = true;
           if (cfg[AGY_GROUP_NAME].PreInvocation.length === 0) {
             delete cfg[AGY_GROUP_NAME].PreInvocation;
-            const remainingKeys = Object.keys(cfg[AGY_GROUP_NAME]).filter((k) => k !== 'enabled');
-            if (remainingKeys.length === 0) {
-              delete cfg[AGY_GROUP_NAME];
-            }
           }
+        }
+      }
+
+      if (cfg?.[AGY_GROUP_NAME] && typeof cfg[AGY_GROUP_NAME] === 'object') {
+        const remainingKeys = Object.keys(cfg[AGY_GROUP_NAME]).filter((k) => k !== 'enabled');
+        if (remainingKeys.length === 0) {
+          delete cfg[AGY_GROUP_NAME];
         }
       }
 
@@ -257,6 +315,7 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
 
       if (changed) {
         writeJsonPretty(hooksJson, cfg);
+    ensureUserConfig();
       }
     }
     return {
