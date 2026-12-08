@@ -105,3 +105,51 @@ test('maybeCheckForUpdate throttles within interval, clamps 1-min override on di
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('security defaults regression gate: guards default ON, autoUpdate defaults OFF, interval floor >= 10m', () => {
+  const dir = makeTmpDir();
+  try {
+    const cfgPath = path.join(dir, 'config.json');
+    const { config } = ensureUserConfig({ configPath: cfgPath });
+    assert.equal(config.hooks.sessionGuard.enabled, true);
+    assert.equal(config.hooks.sessionGuard.stages.PreInvocation, true);
+    assert.equal(config.hooks.sessionGuard.stages.PreToolUse, true);
+    assert.equal(config.hooks.sessionGuard.settings.modelGuard, true);
+    assert.equal(config.hooks.sessionGuard.settings.fanoutGuard, true);
+    assert.equal(config.hooks.sessionGuard.settings.tamperGuard, true);
+    assert.equal(config.updates.autoUpdate, false);
+    assert.ok(MIN_UPDATE_INTERVAL_MIN >= 10);
+    assert.ok(fs.existsSync(path.join(dir, 'README.md')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runConfig supports get, disable, enable, and clamped set on ~/.contextuate/config.json', async () => {
+  const { runConfig } = await import('../cli/runtime-config.mjs');
+  const dir = makeTmpDir();
+  try {
+    const cfgPath = path.join(dir, 'config.json');
+    const dis = runConfig(
+      { action: 'disable', key: 'hooks.sessionGuard.settings.modelGuard' },
+      { configPath: cfgPath, silent: true }
+    );
+    assert.equal(dis.ok, true);
+    assert.equal(dis.value, false);
+
+    const got = runConfig(
+      { action: 'get', key: 'hooks.sessionGuard.settings.modelGuard' },
+      { configPath: cfgPath, silent: true }
+    );
+    assert.equal(got.value, false);
+
+    const clamped = runConfig(
+      { action: 'set', key: 'updates.intervalMinutes', value: '1' },
+      { configPath: cfgPath, silent: true }
+    );
+    assert.equal(clamped.ok, true);
+    assert.equal(clamped.value, MIN_UPDATE_INTERVAL_MIN);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

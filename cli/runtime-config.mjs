@@ -126,6 +126,7 @@ export function ensureUserConfig(options = {}) {
     },
     updates: {
       enabled: prevUpdates.enabled !== false,
+      autoUpdate: prevUpdates.autoUpdate === true,
       intervalMinutes: clampedInterval,
       lastCheckedAt: prevUpdates.lastCheckedAt || null,
       latestVersion: prevUpdates.latestVersion || null,
@@ -148,9 +149,123 @@ export function ensureUserConfig(options = {}) {
 
   try {
     writeConfigAtomic(configPath, merged);
+    writeConfigReadme(path.join(path.dirname(configPath), 'README.md'));
   } catch {}
 
   return { configPath, config: merged };
+}
+
+function writeConfigReadme(readmePath) {
+  const content = `# Contextuate User Config (\`~/.contextuate/config.json\`)
+
+Generated automatically by \`contextuate\`. Edit with \`contextuate config <show|get|set|enable|disable>\`
+(never hand-add comments to \`config.json\` — it must stay valid JSON).
+
+## Sections
+
+- \`runtime\` — Auto-detected OS (\`platform\`, \`arch\`), pinned \`nodePath\`, and \`geminiConfigDir\`.
+- \`updates\`
+  - \`enabled\` (\`true\`) — Check for newer releases (notification only).
+  - \`autoUpdate\` (\`false\`) — Never silently auto-apply CLI/skill updates unless explicitly enabled.
+  - \`intervalMinutes\` (\`1440\`, min \`10\`) — Update-check throttle window (clamped >= 10m).
+- \`hooks.sessionGuard\`
+  - \`enabled\` (\`true\`) — Master switch for the Antigravity session guard.
+  - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork\`.
+  - \`stages.PreToolUse\` (\`true\`) — Blocks Carbon inheritance/fan-out in \`invoke_subagent\`/\`swarm\` and subagent tampering.
+  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\`.
+  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\`, and Carbon inheritance in \`PreToolUse\`.
+  - \`settings.tamperGuard\` (\`true\`) — Block subagents/swarm workers from modifying guard files, config, or running \`contextuate config\`.
+  - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`)
+  - \`settings.staleCacheMediumThreadIdleMinutes\` (\`120\`) / \`staleCacheMediumThreadMinTokens\` (\`80000\`)
+  - \`settings.contextNudgeTokens\` (\`180000\`) / \`contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`)
+`;
+  try {
+    fs.mkdirSync(path.dirname(readmePath), { recursive: true });
+    fs.writeFileSync(readmePath, content, 'utf8');
+  } catch {}
+}
+
+export function printConfigHelp() {
+  console.log(`Usage: contextuate config <show|get|set|enable|disable> [key] [value]
+
+Examples:
+  contextuate config show
+  contextuate config get hooks.sessionGuard.settings.modelGuard
+  contextuate config disable hooks.sessionGuard.settings.modelGuard
+  contextuate config enable hooks.sessionGuard.settings.modelGuard
+  contextuate config set updates.intervalMinutes 60`);
+}
+
+export function parseConfigArgs(argv = []) {
+  const args = Array.isArray(argv) ? argv : [];
+  if (args.length === 0 || args.includes('-h') || args.includes('--help')) {
+    return { help: true };
+  }
+  const action = String(args[0] || '').toLowerCase();
+  return {
+    help: false,
+    action,
+    key: args[1] || '',
+    value: args[2],
+    json: args.includes('--json'),
+  };
+}
+
+function getNested(obj, dotPath) {
+  return dotPath.split('.').reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+}
+
+function setNested(obj, dotPath, val) {
+  const parts = dotPath.split('.').filter(Boolean);
+  if (parts.length === 0) return false;
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    if (!cur[k] || typeof cur[k] !== 'object' || Array.isArray(cur[k])) cur[k] = {};
+    cur = cur[k];
+  }
+  cur[parts[parts.length - 1]] = val;
+  return true;
+}
+
+function coerceValue(raw) {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (/^-?\d+$/.test(String(raw))) return Number.parseInt(raw, 10);
+  return raw;
+}
+
+export function runConfig(parsed, options = {}) {
+  const { configPath, config } = ensureUserConfig({ configPath: options.configPath });
+  const { action, key, value } = parsed;
+
+  if (action === 'show') {
+    if (!options.silent) console.log(JSON.stringify(config, null, 2));
+    return { ok: true, configPath, config };
+  }
+  if (action === 'get') {
+    if (!key) return { ok: false, error: 'Missing key for `config get <key>`.' };
+    const found = getNested(config, key);
+    if (!options.silent) console.log(JSON.stringify(found));
+    return { ok: found !== undefined, key, value: found };
+  }
+  if (action === 'enable' || action === 'disable' || action === 'set') {
+    if (!key) return { ok: false, error: `Missing key for \`config ${action} <key>\`.` };
+    const nextVal =
+      action === 'enable' ? true : action === 'disable' ? false : coerceValue(value);
+    if (action === 'set' && value === undefined) {
+      return { ok: false, error: 'Missing value for `config set <key> <value>`.' };
+    }
+    setNested(config, key, nextVal);
+    if (key === 'updates.intervalMinutes') {
+      config.updates.intervalMinutes = clampUpdateInterval(config.updates.intervalMinutes);
+    }
+    writeConfigAtomic(configPath, config);
+    const saved = getNested(config, key);
+    if (!options.silent) console.log(`${key} = ${JSON.stringify(saved)}`);
+    return { ok: true, configPath, key, value: saved };
+  }
+  return { ok: false, error: `Unknown config action "${action}". Use show, get, set, enable, or disable.` };
 }
 
 function compareSemver(a, b) {
