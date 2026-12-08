@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureUserConfig } from './runtime-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -167,7 +168,26 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
     } else {
       list.push(entry);
     }
+
+    if (!Array.isArray(cfg[AGY_GROUP_NAME].PreToolUse)) {
+      cfg[AGY_GROUP_NAME].PreToolUse = [];
+    }
+    const toolList = cfg[AGY_GROUP_NAME].PreToolUse;
+    const toolEntry = {
+      matcher: 'invoke_subagent|swarm|write_file|edit_file|run_command',
+      hooks: [{ type: 'command', command, timeout: 5 }],
+    };
+    const existingToolIdx = toolList.findIndex(
+      (g) => g && Array.isArray(g.hooks) && g.hooks.some(isAnySessionGuardEntry)
+    );
+    if (existingToolIdx >= 0) {
+      toolList[existingToolIdx] = toolEntry;
+    } else {
+      toolList.push(toolEntry);
+    }
+
     writeJsonPretty(hooksJson, cfg);
+    ensureUserConfig();
 
     if (!nodeInPath) {
       warnings.push(
@@ -253,6 +273,20 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
       const cfg = readJsonSafe(hooksJson, {});
       let changed = false;
 
+      if (Array.isArray(cfg?.[AGY_GROUP_NAME]?.PreToolUse)) {
+        const before = cfg[AGY_GROUP_NAME].PreToolUse.length;
+        cfg[AGY_GROUP_NAME].PreToolUse = cfg[AGY_GROUP_NAME].PreToolUse.filter(
+          (g) => !(g && Array.isArray(g.hooks) && g.hooks.some(isAnySessionGuardEntry))
+        );
+        if (cfg[AGY_GROUP_NAME].PreToolUse.length < before) {
+          removedEntry = true;
+          changed = true;
+          if (cfg[AGY_GROUP_NAME].PreToolUse.length === 0) {
+            delete cfg[AGY_GROUP_NAME].PreToolUse;
+          }
+        }
+      }
+
       if (Array.isArray(cfg?.[AGY_GROUP_NAME]?.PreInvocation)) {
         const before = cfg[AGY_GROUP_NAME].PreInvocation.length;
         cfg[AGY_GROUP_NAME].PreInvocation = cfg[AGY_GROUP_NAME].PreInvocation.filter(
@@ -263,11 +297,14 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
           changed = true;
           if (cfg[AGY_GROUP_NAME].PreInvocation.length === 0) {
             delete cfg[AGY_GROUP_NAME].PreInvocation;
-            const remainingKeys = Object.keys(cfg[AGY_GROUP_NAME]).filter((k) => k !== 'enabled');
-            if (remainingKeys.length === 0) {
-              delete cfg[AGY_GROUP_NAME];
-            }
           }
+        }
+      }
+
+      if (cfg?.[AGY_GROUP_NAME] && typeof cfg[AGY_GROUP_NAME] === 'object') {
+        const remainingKeys = Object.keys(cfg[AGY_GROUP_NAME]).filter((k) => k !== 'enabled');
+        if (remainingKeys.length === 0) {
+          delete cfg[AGY_GROUP_NAME];
         }
       }
 
@@ -278,6 +315,7 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
 
       if (changed) {
         writeJsonPretty(hooksJson, cfg);
+    ensureUserConfig();
       }
     }
     return {
