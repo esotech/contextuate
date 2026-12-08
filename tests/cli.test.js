@@ -10,7 +10,7 @@ import { runLinkAgents } from '../cli/link-agents.mjs';
 import { runCheckBudgets } from '../cli/check-budgets.mjs';
 import { runDebtSweep } from '../cli/debt-sweep.mjs';
 import { runIndexRepo } from '../cli/index-repo.mjs';
-import { runHooks } from '../cli/hooks.mjs';
+import { isNodeInNonInteractivePath, runHooks } from '../cli/hooks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -477,6 +477,32 @@ test('hooks installs named session-guard group, migrates legacy v3.0.0 entries, 
     assert.equal(after.hooks.PreInvocation[0].command, 'echo custom');
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('isNodeInNonInteractivePath probes minimal system PATH and verifies it matches execPath', () => {
+  if (process.platform === 'win32') return;
+  const emptyDir = makeTempDir('ctx-empty-path-');
+  const fakeBin = makeTempDir('ctx-fake-node-');
+  const prevPath = process.env.PATH;
+  try {
+    // Empty PATH returns false even when interactive PATH contains node
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: emptyDir } }), false);
+    // PATH containing the active node binary returns true
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: path.dirname(process.execPath) } }), true);
+    // PATH containing a *different* node binary returns false so install pins process.execPath
+    fs.writeFileSync(path.join(fakeBin, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: fakeBin } }), false);
+    // Adding a fake node dir to process.env.PATH must NOT fool the default minimal-PATH probe
+    process.env.PATH = `${fakeBin}:${prevPath || ''}`;
+    const expectedSystemHasNode = isNodeInNonInteractivePath({
+      env: { PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' },
+    });
+    assert.equal(isNodeInNonInteractivePath(), expectedSystemHasNode);
+  } finally {
+    process.env.PATH = prevPath;
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(fakeBin, { recursive: true, force: true });
   }
 });
 
