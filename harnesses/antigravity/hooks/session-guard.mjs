@@ -28,13 +28,16 @@
  *   - Fails open (`{}`) on any unexpected error so work is never wedged.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SILENT_BYPASS_PREFIXES = ['/compact', '/btw'];
+const SILENT_BYPASS_PREFIXES = ['/compact', '/btw', '/handoff'];
 const FORCE_OVERRIDE_PREFIXES = ['!force', '--force', '/continue'];
+const FORK_PREFIXES = ['!fork', '!handoff'];
+const MAX_BLOCKED_PROMPTS = 5;
 const HEAD_READ_BYTES = 8192;
 const TAIL_READ_WINDOWS = [65536, 262144, 1048576];
 const MAX_STATE_ENTRIES = 200;
@@ -292,6 +295,101 @@ function saveState(statePath, state) {
   } catch {}
 }
 
+function stripMatchedPrefix(userInput, prefixes) {
+  const raw = String(userInput || '').trim();
+  const lower = raw.toLowerCase();
+  for (const prefix of prefixes) {
+    if (lower === prefix) return '';
+    if (lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\n`)) {
+      return raw.slice(prefix.length).trim();
+    }
+  }
+  return raw;
+}
+
+function recordBlockedPrompt(entry, userInput, stepIdx, reason) {
+  const trimmed = String(userInput || '').trim();
+  if (entry.blocked_step !== stepIdx) {
+    entry.blocked_step = stepIdx;
+    entry.pending_blocked_prompts = [];
+  }
+  if (!Array.isArray(entry.pending_blocked_prompts)) {
+    entry.pending_blocked_prompts = [];
+  }
+  if (trimmed && !entry.pending_blocked_prompts.includes(trimmed)) {
+    entry.pending_blocked_prompts.push(trimmed);
+    if (entry.pending_blocked_prompts.length > MAX_BLOCKED_PROMPTS) {
+      entry.pending_blocked_prompts = entry.pending_blocked_prompts.slice(-MAX_BLOCKED_PROMPTS);
+    }
+  }
+  if (reason) {
+    entry.blocked_reason = reason;
+  }
+}
+
+function clearBlockedPrompts(entry) {
+  delete entry.pending_blocked_prompts;
+  delete entry.blocked_reason;
+  delete entry.blocked_step;
+}
+
+function buildForkPrompt({ conversationId, transcriptPath, blockedReason, blockedPrompts, extraNote }) {
+  const shortId = String(conversationId || 'previous').slice(0, 8);
+  const lines = [
+    '## Session Handoff (Forked via `!fork`)',
+    `- **Previous conversation:** [${shortId}](conversation://${conversationId})`,
+  ];
+  if (blockedReason) {
+    lines.push(`- **Reason:** ${blockedReason}`);
+  }
+  if (transcriptPath) {
+    lines.push(
+      `- **Previous transcript:** \`${transcriptPath}\` *(inspect only the tail if needed — do not re-read the full log)*`
+    );
+  }
+
+  const allPrompts = [...(Array.isArray(blockedPrompts) ? blockedPrompts : [])];
+  if (extraNote && !allPrompts.includes(extraNote)) {
+    allPrompts.push(extraNote);
+  }
+  if (allPrompts.length > 0) {
+    lines.push('', '### Resume Task (Previously Blocked Message' + (allPrompts.length > 1 ? 's' : '') + ')');
+    for (const msg of allPrompts) {
+      lines.push(`> ${msg.replace(/\r?\n/g, '\n> ')}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function invokeForkCli(conversationId, prompt) {
+  const args = [
+    'agy',
+    'conversation',
+    'copy',
+    conversationId,
+    '--model',
+    'neon',
+    '--thinking',
+    'medium',
+    '--prompt',
+    prompt,
+    '--json',
+  ];
+  const bins = process.platform === 'win32' ? ['ctxu8.cmd', 'contextuate.cmd', 'ctxu8', 'contextuate'] : ['ctxu8', 'contextuate'];
+  let lastErr = null;
+  for (const bin of bins) {
+    try {
+      const out = execFileSync(bin, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const parsed = JSON.parse(out.trim());
+      const newId = parsed.conversationId || parsed.id || (parsed.conversation && parsed.conversation.id);
+      if (newId) return { ok: true, newConversationId: String(newId) };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'CLI unavailable' };
+}
+
 function makeTerminate(message) {
   return {
     injectSteps: [{ errorMessage: { userMessage: message } }],
@@ -415,6 +513,7 @@ export function evaluate(payload, options = {}) {
     return {};
   }
   const isForce = matchesPrefix(userInput, FORCE_OVERRIDE_PREFIXES);
+  const isFork = matchesPrefix(userInput, FORK_PREFIXES);
   const hasOrchestrator = ORCHESTRATOR_RE.test(userInput);
   const fanoutCmd = detectFanoutCommand(userInput);
 
@@ -442,6 +541,48 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
+  // `!fork` / `!handoff`: spin up a fresh handoff thread seeded with stacked blocked prompts (0 LLM tokens).
+  if (isFork) {
+    const state = loadState(statePath);
+    const existing = state[convId];
+    const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+    const extraNote = stripMatchedPrefix(userInput, FORK_PREFIXES);
+    const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
+    const prompt = buildForkPrompt({
+      conversationId: convId,
+      transcriptPath: transcriptRaw,
+      blockedReason: entry.blocked_reason || 'Manual handoff via !fork',
+      blockedPrompts,
+      extraNote,
+    });
+
+    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
+    const res = forkFn(convId, prompt);
+
+    clearBlockedPrompts(entry);
+    delete entry.pending_stale_step;
+    delete entry.pending_ceiling_step;
+    delete entry.pending_model_guard;
+    delete entry.pending_fanout_guard;
+    entry.updated_at = nowTs;
+    state[convId] = entry;
+    saveState(statePath, state);
+
+    if (res && res.ok && res.newConversationId) {
+      const countNote = blockedPrompts.length
+        ? ` Seeded with ${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} and a pointer back to this conversation.`
+        : ' Seeded with a pointer back to this conversation.';
+      return makeTerminate(
+        `**Forked to a fresh thread:** [Open handoff thread](conversation://${res.newConversationId})\n\n` +
+          `${countNote.trim()} (0 tokens spent here.)`
+      );
+    }
+    return makeTerminate(
+      `Could not auto-fork via \`ctxu8 agy conversation copy\` (${(res && res.error) || 'unknown error'}).\n\n` +
+        `Start a fresh thread manually on **Gemini 4 Neon (Medium)** and paste:\n\n\`\`\`markdown\n${prompt}\n\`\`\``
+    );
+  }
+
   // Pre-turn model & multi-agent fan-out guards (fire even on Turn 1 before any tokens are billed).
   const needsModelGuard =
     isModelGuardEnabled(cfg) && isCarbonHighModel(activeModel) && !hasOrchestrator;
@@ -454,6 +595,7 @@ export function evaluate(payload, options = {}) {
     const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
 
     if (isForce) {
+      clearBlockedPrompts(entry);
       if (needsModelGuard) {
         delete entry.pending_model_guard;
         entry.acked_model_guard = activeModel;
@@ -479,6 +621,7 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_fanout_guard !== fanoutKey) {
           entry.pending_fanout_guard = fanoutKey;
+          recordBlockedPrompt(entry, userInput, stepIdx, `Multi-agent fan-out guard (/${fanoutCmd})`);
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
@@ -494,7 +637,7 @@ export function evaluate(payload, options = {}) {
               `Recommended instead:\n` +
               `- Start on **Gemini 4 Neon (Low or Medium)** and invoke \`/gemini-orchestrator\` (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
               `- Or explicitly pin worker models (e.g. \`gemini-4-hydrogen-high\`) and wave caps in your prompt.\n\n` +
-              `Override: prefix your message with \`!force\` (or \`--force\` / \`/continue\`), or resend to proceed anyway.`
+              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
           );
         }
       }
@@ -504,11 +647,13 @@ export function evaluate(payload, options = {}) {
         if (entry.pending_model_guard === activeModel) {
           delete entry.pending_model_guard;
           entry.acked_model_guard = activeModel;
+          clearBlockedPrompts(entry);
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
         } else if (entry.acked_model_guard !== activeModel) {
           entry.pending_model_guard = activeModel;
+          recordBlockedPrompt(entry, userInput, stepIdx, `High-burn model guard (${activeModel})`);
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
@@ -520,7 +665,7 @@ export function evaluate(payload, options = {}) {
               `Recommended instead:\n` +
               `- Switch the main thread to **Gemini 4 Neon (Low)** or **Neon (Medium)** and use \`/gemini-orchestrator\`.\n` +
               `- Let the orchestrator delegate a **single bounded** \`Carbon (High)\` planning/audit pass that writes an artifact, then execute on \`Hydrogen\` / \`Neon\`.\n\n` +
-              `Override: prefix your message with \`!force\` (or \`--force\` / \`/continue\`), or resend to proceed anyway.`
+              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
           );
         }
       }
@@ -588,6 +733,7 @@ export function evaluate(payload, options = {}) {
   // Explicit `!force` / `--force` / `/continue`: allow immediately AND record
   // the override for both stale-cache (this step) and context ceiling (+ceilingStep cooldown).
   if (isForce) {
+    clearBlockedPrompts(entry);
     delete entry.pending_stale_step;
     entry.acked_stale_step = stepIdx;
     if (ceilingTok > 0 && ctx >= ceilingTok) {
@@ -620,13 +766,20 @@ export function evaluate(payload, options = {}) {
     }
     if (entry.acked_stale_step !== stepIdx) {
       entry.pending_stale_step = stepIdx;
+      recordBlockedPrompt(
+        entry,
+        userInput,
+        stepIdx,
+        `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`
+      );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Stale prompt-cache guard: thread idle ${formatDuration(idleSec)} with ` +
           `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached). ` +
-          `Start a fresh thread or run /compact, or resend your message (or prefix !force) to continue anyway.`
+          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
+          `or resend (or prefix \`!force\`) to continue anyway.`
       );
     }
   }
@@ -655,14 +808,20 @@ export function evaluate(payload, options = {}) {
       }
       entry.pending_ceiling_step = stepIdx;
       entry.pending_ceiling_band = nextBand;
+      recordBlockedPrompt(
+        entry,
+        userInput,
+        stepIdx,
+        `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`
+      );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Context ceiling guard: thread reached ${formatTokens(ctx)} tokens ` +
           `(above ${formatTokens(nextBand)} checkpoint). ` +
-          `Write a handoff artifact and start a fresh thread or run /compact — ` +
-          `or resend your message (or prefix !force) to continue anyway.`
+          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
+          `or resend (or prefix \`!force\`) to continue anyway.`
       );
     }
   }
@@ -690,17 +849,34 @@ export function evaluate(payload, options = {}) {
 }
 
 function main() {
+  let payload = {};
   try {
     const raw = fs.readFileSync(0, 'utf8');
-    let payload = raw.trim() ? JSON.parse(raw) : {};
+    payload = raw.trim() ? JSON.parse(raw) : {};
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       payload = {};
     }
+  } catch {
+    // Malformed stdin JSON fails open silently.
+    process.stdout.write('{}\n');
+    return;
+  }
+
+  try {
     const result = evaluate(payload);
     process.stdout.write(JSON.stringify(result) + '\n');
-  } catch {
-    // Fail-open so a hook error never wedges an interactive session.
-    process.stdout.write('{}\n');
+  } catch (err) {
+    // Fail open without wedging, but surface a zero-token UI banner on PreInvocation errors.
+    if (payload.hookEventName === 'PreToolUse' || payload.toolCall) {
+      process.stdout.write(JSON.stringify({ decision: 'allow' }) + '\n');
+    } else {
+      const msg = err && err.message ? err.message : String(err);
+      process.stdout.write(
+        JSON.stringify(
+          makeBanner(`> **session-guard warning (failed open):** \`${msg}\``)
+        ) + '\n'
+      );
+    }
   }
 }
 
