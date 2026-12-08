@@ -487,3 +487,51 @@ test('config file overrides defaults and tamper guard handles Windows backslash 
     fx.cleanup();
   }
 });
+
+test('!fork stacks blocked prompts without losing earlier ones and emits clickable handoff link', () => {
+  const fx = makeFixture();
+  try {
+    writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
+
+    // First blocked message (real task)
+    const base = {
+      conversationId: 'conv-fork-test',
+      transcriptPath: fx.transcript,
+      invocationNum: 1,
+    };
+    const stop1 = evaluate(
+      { ...base, lastUserInput: 'Fix the remaining readiness test and open the PR' },
+      { now: fx.now, statePath: fx.statePath }
+    );
+    assert.equal(stop1.terminationBehavior, 'terminate');
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /!fork/);
+
+    // Simulate a second blocked message on a different guard (e.g., /swarm) before !fork
+    const stop2 = evaluate(
+      { ...base, lastUserInput: '/swarm wait what?' },
+      { now: fx.now + 2, statePath: fx.statePath }
+    );
+    assert.equal(stop2.terminationBehavior, 'terminate');
+
+    // Now user replies !fork -> both stacked prompts are preserved in the handoff starter prompt
+    let capturedPrompt = '';
+    const forked = evaluate({ ...base, lastUserInput: '!fork' }, {
+      now: fx.now + 5,
+      statePath: fx.statePath,
+      forkConversation: (id, prompt) => {
+        capturedPrompt = prompt;
+        return { ok: true, newConversationId: '11111111-2222-3333-4444-555555555555' };
+      },
+    });
+    assert.equal(forked.terminationBehavior, 'terminate');
+    assert.match(
+      forked.injectSteps[0].errorMessage.userMessage,
+      /conversation:\/\/11111111-2222-3333-4444-555555555555/
+    );
+    assert.match(capturedPrompt, /Fix the remaining readiness test and open the PR/);
+    assert.match(capturedPrompt, /\/swarm wait what\?/);
+    assert.match(capturedPrompt, /conversation:\/\/conv-fork-test/);
+  } finally {
+    fx.cleanup();
+  }
+});
