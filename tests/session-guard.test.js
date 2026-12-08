@@ -531,7 +531,7 @@ test('!fork stacks blocked prompts without losing earlier ones and emits clickab
     });
     assert.equal(forked.terminationBehavior, 'terminate');
     assert.match(
-      forked.injectSteps[0].systemMessage.metadata.user_markdown,
+      forked.injectSteps[0].errorMessage.userMessage,
       /conversation:\/\/11111111-2222-3333-4444-555555555555/
     );
     assert.match(capturedPrompt, /Fix the remaining readiness test and open the PR/);
@@ -675,8 +675,8 @@ test('!fork uses agy CLI fork at 0 tokens on antigravity-cli when LS env vars ar
       }
     );
     assert.equal(res.terminationBehavior, 'terminate');
-    assert.match(res.injectSteps[0].systemMessage.metadata.user_markdown, /conversation:\/\/agy-fresh-999/);
-    assert.match(res.injectSteps[0].systemMessage.metadata.user_markdown, /0 tokens spent here/);
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /conversation:\/\/agy-fresh-999/);
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /0 tokens spent here/);
     assert.match(captured.prompt, /Verify npm publish status/);
     assert.match(captured.prompt, /conversation:\/\/conv-agy-1/);
   } finally {

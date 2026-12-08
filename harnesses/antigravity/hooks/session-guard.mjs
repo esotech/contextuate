@@ -564,13 +564,6 @@ function makeBanner(markdown) {
   };
 }
 
-function makeTerminateBanner(markdown) {
-  return {
-    ...makeBanner(markdown),
-    terminationBehavior: 'terminate',
-  };
-}
-
 function isProtectedGuardTarget(name, args) {
   const norm = (val) => String(val || '').replace(/\\/g, '/');
   if (name === 'write_file' || name === 'edit_file') {
@@ -759,7 +752,7 @@ export function evaluate(payload, options = {}) {
       const countNote = blockedPrompts.length
         ? ` Seeded with ${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} and a pointer back to this conversation.`
         : ' Seeded with a pointer back to this conversation.';
-      return makeTerminateBanner(
+      return makeTerminate(
         `**Forked to a fresh thread:** [Open handoff thread](conversation://${res.newConversationId})\n\n` +
           `${countNote.trim()} (0 tokens spent here.)`
       );
