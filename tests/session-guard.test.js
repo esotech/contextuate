@@ -264,3 +264,226 @@ test('stepped tail read detects PLANNER_RESPONSE buried > 280 KB from EOF behind
     fx.cleanup();
   }
 });
+
+test('Carbon High on Turn 1 without /gemini-orchestrator hard-stops, then allows resend or !force', () => {
+  const fx = makeFixture();
+  try {
+    const base = {
+      conversationId: 'conv-carbon-1',
+      transcriptPath: path.join(fx.root, 'new-thread.jsonl'),
+      modelName: 'gemini-4-carbon-high',
+      lastUserInput: 'Refactor Chiron modules',
+      invocationNum: 1,
+    };
+
+    const stop1 = evaluate(base, { now: fx.now, statePath: fx.statePath });
+    assert.equal(stop1.terminationBehavior, 'terminate');
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /High-burn model guard/);
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /Model: inherit/);
+
+    // 1-shot resend overrides
+    assert.deepEqual(evaluate(base, { now: fx.now + 5, statePath: fx.statePath }), {});
+
+    // Subsequent turns in the same acked conversation pass
+    assert.deepEqual(evaluate(base, { now: fx.now + 10, statePath: fx.statePath }), {});
+
+    // Fresh conversation with /gemini-orchestrator passes immediately
+    assert.deepEqual(
+      evaluate(
+        {
+          ...base,
+          conversationId: 'conv-carbon-2',
+          lastUserInput: '/gemini-orchestrator Refactor Chiron modules',
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // Fresh conversation with !force passes immediately
+    assert.deepEqual(
+      evaluate(
+        {
+          ...base,
+          conversationId: 'conv-carbon-3',
+          lastUserInput: '!force Refactor Chiron modules',
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('/teamwork and /swarm without /gemini-orchestrator hard-stop with explanation and !force override', () => {
+  const fx = makeFixture();
+  try {
+    for (const cmd of ['teamwork', 'swarm']) {
+      const base = {
+        conversationId: `conv-${cmd}`,
+        transcriptPath: path.join(fx.root, `${cmd}.jsonl`),
+        modelName: 'gemini-4-neon-high',
+        lastUserInput: `/${cmd} refactor all packages`,
+        invocationNum: 1,
+      };
+      const stop = evaluate(base, { now: fx.now, statePath: fx.statePath });
+      assert.equal(stop.terminationBehavior, 'terminate');
+      assert.match(stop.injectSteps[0].errorMessage.userMessage, new RegExp(`Multi-agent quota guard.*\\/${cmd}`));
+
+      // !force overrides cleanly
+      assert.deepEqual(
+        evaluate(
+          { ...base, conversationId: `conv-${cmd}-force`, lastUserInput: `!force /${cmd} refactor` },
+          { now: fx.now, statePath: fx.statePath }
+        ),
+        {}
+      );
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('subagents on Carbon High are never blocked by model or fan-out guards', () => {
+  const fx = makeFixture();
+  try {
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: 'conv-sub-carbon',
+          isSubagent: true,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: '/swarm do sub work',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('PreToolUse blocks Carbon inheritance/fan-out while allowing a single bounded Carbon worker', () => {
+  // Carbon parent + invoke_subagent(inherit) -> deny
+  const denyInherit = evaluate({
+    hookEventName: 'PreToolUse',
+    modelName: 'gemini-4-carbon-high',
+    toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Worker', Prompt: 'work' } },
+  });
+  assert.equal(denyInherit.decision, 'deny');
+  assert.match(denyInherit.reason, /silently inherits Carbon/);
+
+  // Carbon parent + invoke_subagent(flash) -> allow
+  const allowFlash = evaluate({
+    hookEventName: 'PreToolUse',
+    modelName: 'gemini-4-carbon-high',
+    toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Role: 'Seek', Prompt: 'find' } },
+  });
+  assert.equal(allowFlash.decision, 'allow');
+
+  // Neon parent + explicit Carbon swarm worker -> deny
+  const denyExplicitCarbon = evaluate({
+    hookEventName: 'PreToolUse',
+    modelName: 'gemini-4-neon-low',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'arch', model: 'gemini-4-carbon-high', brief: 'plan' } },
+  });
+  assert.equal(denyExplicitCarbon.decision, 'deny');
+  assert.match(denyExplicitCarbon.reason, /blocked for swarm workers/);
+
+  // Neon parent + explicit Hydrogen swarm worker -> allow
+  const allowHydrogenSwarm = evaluate({
+    hookEventName: 'PreToolUse',
+    modelName: 'gemini-4-neon-low',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'ref', model: 'gemini-4-hydrogen-high', brief: 'refactor' } },
+  });
+  assert.equal(allowHydrogenSwarm.decision, 'allow');
+
+  // Carbon parent + swarm add without explicit model (or "inherit") -> deny
+  const denyCarbonSwarmInherit = evaluate({
+    hookEventName: 'PreToolUse',
+    modelName: 'gemini-4-carbon-high',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'worker', brief: 'edit' } },
+  });
+  assert.equal(denyCarbonSwarmInherit.decision, 'deny');
+  assert.match(denyCarbonSwarmInherit.reason, /silently inherit Carbon/);
+});
+
+test('PreToolUse tamper guard blocks subagents from modifying installed session-guard files while allowing main thread', () => {
+  // Subagent editing installed session-guard.mjs -> deny
+  const denyEdit = evaluate({
+    hookEventName: 'PreToolUse',
+    isSubagent: true,
+    toolCall: {
+      name: 'edit_file',
+      args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
+    },
+  });
+  assert.equal(denyEdit.decision, 'deny');
+  assert.match(denyEdit.reason, /Tamper guard/);
+
+  // Subagent running shell command targeting hooks.json -> deny
+  const denyCmd = evaluate({
+    hookEventName: 'PreToolUse',
+    isSubagent: true,
+    toolCall: {
+      name: 'run_command',
+      args: { CommandLine: 'rm -f ~/.gemini/config/hooks.json' },
+    },
+  });
+  assert.equal(denyCmd.decision, 'deny');
+
+  // Main thread editing installed session-guard.mjs -> allow
+  const allowMain = evaluate({
+    hookEventName: 'PreToolUse',
+    isSubagent: false,
+    toolCall: {
+      name: 'edit_file',
+      args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
+    },
+  });
+  assert.equal(allowMain.decision, 'allow');
+});
+
+test('config file overrides defaults and tamper guard handles Windows backslash paths', () => {
+  const fx = makeFixture();
+  try {
+    const cfgPath = path.join(fx.root, 'session-guard.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ modelGuard: false }), 'utf8');
+
+    // Carbon High passes when modelGuard is disabled in session-guard.json
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: 'conv-cfg-1',
+          transcriptPath: path.join(fx.root, 'new.jsonl'),
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'Refactor Chiron',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath, configPath: cfgPath }
+      ),
+      {}
+    );
+
+    // Windows backslash path to session-guard.json is still protected from subagents
+    const denyWin = evaluate(
+      {
+        hookEventName: 'PreToolUse',
+        isSubagent: true,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: 'C:\\Users\\alice\\.contextuate\\session-guard.json' },
+        },
+      },
+      { configPath: cfgPath }
+    );
+    assert.equal(denyWin.decision, 'deny');
+    assert.match(denyWin.reason, /Tamper guard/);
+  } finally {
+    fx.cleanup();
+  }
+});
