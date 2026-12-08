@@ -415,6 +415,51 @@ export function invokeForkCli(conversationId, prompt, options = {}) {
   return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'CLI unavailable' };
 }
 
+function buildAgentForkStep({ conversationId, prompt, blockedPrompts, extraNote, execDir, promptFile }) {
+  const safeId = String(conversationId || 'session').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filePath = promptFile || path.join(os.tmpdir(), `ctxu8-fork-${safeId}.md`);
+  let wroteFile = false;
+  try {
+    fs.writeFileSync(filePath, `${prompt}\n`, { encoding: 'utf8', mode: 0o600 });
+    wroteFile = true;
+  } catch {
+    wroteFile = false;
+  }
+
+  const binPrefix =
+    process.platform === 'win32'
+      ? (execDir ? `"${path.join(execDir, 'ctxu8.cmd')}"` : 'ctxu8')
+      : (execDir ? `PATH="${execDir}:$PATH" ctxu8` : 'ctxu8');
+  const copyCmd = wroteFile
+    ? `${binPrefix} agy conversation copy ${conversationId} --model neon --thinking medium --prompt-file "${filePath}" --json`
+    : `${binPrefix} agy conversation copy ${conversationId} --model neon --thinking medium --prompt "<handoff prompt>" --json`;
+  const countNote = blockedPrompts.length
+    ? ` (${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} included in the handoff prompt.)`
+    : '';
+  const extraLine = extraNote
+    ? `\n- User note after \`!fork\`: ${extraNote} (honor any model/thinking/project override requested).`
+    : '';
+
+  const instruction =
+    `The user explicitly invoked \`!fork\`. Do NOT ask for confirmation and do NOT perform any other work in this thread.\n` +
+    `Immediately run this command via \`run_command\` (where ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are available):\n\n` +
+    `\`\`\`bash\n${copyCmd}\n\`\`\`\n` +
+    `${extraLine}\n` +
+    `Then reply ONLY with:\n` +
+    `**Forked to a fresh thread:** [Open handoff thread](conversation://<newConversationId>)${countNote}` +
+    (wroteFile ? '' : `\n\nUse this exact handoff prompt:\n\n\`\`\`markdown\n${prompt}\n\`\`\``);
+
+  return {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: instruction,
+        },
+      },
+    ],
+  };
+}
+
 function makeTerminate(message) {
   return {
     injectSteps: [{ errorMessage: { userMessage: message } }],
@@ -582,8 +627,11 @@ export function evaluate(payload, options = {}) {
       extraNote,
     });
 
-    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
-    const res = forkFn(convId, prompt);
+    const hasDirectLsEnv = Boolean(
+      (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim() &&
+        (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
+    );
+    const canDirectFork = Boolean(options.forkConversation) || hasDirectLsEnv;
 
     clearBlockedPrompts(entry);
     delete entry.pending_stale_step;
@@ -593,6 +641,20 @@ export function evaluate(payload, options = {}) {
     entry.updated_at = nowTs;
     state[convId] = entry;
     saveState(statePath, state);
+
+    if (!canDirectFork) {
+      return buildAgentForkStep({
+        conversationId: convId,
+        prompt,
+        blockedPrompts,
+        extraNote,
+        execDir: options.execDir || path.dirname(process.execPath),
+        promptFile: options.forkPromptFile,
+      });
+    }
+
+    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
+    const res = forkFn(convId, prompt);
 
     if (res && res.ok && res.newConversationId) {
       const countNote = blockedPrompts.length

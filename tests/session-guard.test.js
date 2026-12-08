@@ -598,3 +598,44 @@ test('invokeForkCli passes shell:true for .cmd on win32 and prepends execDir to 
   assert.equal(calls[0].opts.shell, true);
   assert.ok(calls[0].opts.env.PATH.startsWith('/fake/node/bin' + path.delimiter));
 });
+
+test('!fork delegates to agent via systemMessage when LS env vars are absent in PreInvocation', () => {
+  const fx = makeFixture();
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  delete process.env.ANTIGRAVITY_LS_ADDRESS;
+  delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+  const promptFile = path.join(path.dirname(fx.statePath), 'fork-prompt.md');
+  try {
+    writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
+    const base = {
+      conversationId: 'conv-delegate-fork',
+      transcriptPath: fx.transcript,
+      invocationNum: 1,
+    };
+    const stop1 = evaluate(
+      { ...base, lastUserInput: 'Verify npm publish status' },
+      { now: fx.now, statePath: fx.statePath }
+    );
+    assert.equal(stop1.terminationBehavior, 'terminate');
+
+    const res = evaluate(
+      { ...base, lastUserInput: '!fork use hydrogen high' },
+      { now: fx.now + 5, statePath: fx.statePath, forkPromptFile: promptFile, execDir: '/opt/node/bin' }
+    );
+    assert.equal(res.terminationBehavior, undefined);
+    assert.equal(res.injectSteps.length, 1);
+    const sysMsg = res.injectSteps[0].systemMessage.systemMessage;
+    assert.match(sysMsg, /ctxu8 agy conversation copy conv-delegate-fork/);
+    assert.match(sysMsg, /--prompt-file/);
+    assert.match(sysMsg, /use hydrogen high/);
+    assert.ok(fs.existsSync(promptFile));
+    const promptBody = fs.readFileSync(promptFile, 'utf8');
+    assert.match(promptBody, /Verify npm publish status/);
+    assert.match(promptBody, /conversation:\/\/conv-delegate-fork/);
+  } finally {
+    if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+    if (prevCsrf !== undefined) process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
+    fx.cleanup();
+  }
+});
