@@ -2,6 +2,21 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.0] - 2026-12-06
+
+### Added
+- **Short CLI alias `ctxu8` & Antigravity conversation CLI (PR `#24`):** Added `ctxu8` bin alias alongside `contextuate`, zero-dep Node 26 ESM `contextuate agy conversation` (`models`, `list`, `find`, `get`, `create`, `update`, `archive`, `unarchive`, two-step `0600` confirmation-nonce `delete`, and surface-safe handoff `copy` via `$ANTIGRAVITY_LS_ADDRESS` `ConversationService`), Antigravity skills (`ctxu8-agy-conversations`, `ctxu8-agy-daemon`), and Session Launch Spec across orchestrator skills.
+- **Detached Antigravity Remote Control CLI (PR `#23`):** Added `contextuate agy restart`, `update`, `status`, and `logs` with detached launchers (`systemd-run --user` on Linux, transient `launchd` LaunchAgent on macOS, detached Node fallback), single-instance lock, and log rotation.
+
+### Changed
+- **Configurable public-boundary denylist (PR `#25`):** Removed hardcoded proprietary/fleet literals from `tests/public-boundary.test.js`, retaining generic leak rules in the public suite and adding optional `CONTEXTUATE_BOUNDARY_DENYLIST` env/secret support in CI and Release workflows.
+- **Explicit non-implemented status for `hooks` (PR `#25`):** `hooks install` and `uninstall` now report `not yet implemented` (non-zero) when targeting `claude`/`codex` explicitly or when zero installable harnesses are detected, while keeping `status`/`check` and mixed Antigravity installs clear.
+
+### Fixed
+- **Preserve custom `.codex/config.toml` tables (PR `#25`):** `link-agents` now merges into a managed `# BEGIN/END contextuate link-agents` section instead of overwriting existing `[mcp_servers.*]` or custom `[features]`/`[agents]` tables.
+- **Stepped `session-guard.mjs` tail read (PR `#25`):** Expanded `readLastPlannerStep()` from a fixed 64 KB EOF slice to stepped backward reads (`64 KB -> 256 KB -> 1 MB`) so oversized trailing transcript entries do not bypass the guard.
+- **Conversation CLI loopback & copy parity (PR `#25`):** Added Win32 `localhost` → `127.0.0.1` loopback normalization, default `AbortSignal.timeout(15000)`, and default model fallback in `handleCopy()` matching `handleCreate()` and `ctxu8-agy-conversations/SKILL.md`.
+
 ## [3.1.0] - 2026-12-05
 
 ### Added
