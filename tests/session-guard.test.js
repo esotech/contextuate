@@ -4,15 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
-import {
-  evaluate,
-  invokeAgyCliFork,
-  invokeForkCli,
-  resolveCliSurfaceContext,
-} from '../harnesses/antigravity/hooks/session-guard.mjs';
+import { evaluate } from '../harnesses/antigravity/hooks/session-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOOK_PATH = path.resolve(__dirname, '..', 'harnesses', 'antigravity', 'hooks', 'session-guard.mjs');
@@ -494,14 +488,14 @@ test('config file overrides defaults and tamper guard handles Windows backslash 
   }
 });
 
-test('!fork stacks blocked prompts without losing earlier ones and emits clickable handoff link', () => {
+test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessage in a new thread', () => {
   const fx = makeFixture();
   try {
     writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
 
-    // First blocked message (real task)
+    const sourceId = 'a1b2c3d4-1111-2222-3333-444455556666';
     const base = {
-      conversationId: 'conv-fork-test',
+      conversationId: sourceId,
       transcriptPath: fx.transcript,
       invocationNum: 1,
     };
@@ -510,33 +504,73 @@ test('!fork stacks blocked prompts without losing earlier ones and emits clickab
       { now: fx.now, statePath: fx.statePath }
     );
     assert.equal(stop1.terminationBehavior, 'terminate');
-    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /!fork/);
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /\n\n!fork a1b2c3d4\n\n/);
 
-    // Simulate a second blocked message on a different guard (e.g., /swarm) before !fork
+    // Simulate a second blocked message on a different guard (/swarm)
     const stop2 = evaluate(
       { ...base, lastUserInput: '/swarm wait what?' },
       { now: fx.now + 2, statePath: fx.statePath }
     );
     assert.equal(stop2.terminationBehavior, 'terminate');
 
-    // Now user replies !fork -> both stacked prompts are preserved in the handoff starter prompt
-    let capturedPrompt = '';
-    const forked = evaluate({ ...base, lastUserInput: '!fork' }, {
-      now: fx.now + 5,
-      statePath: fx.statePath,
-      forkConversation: (id, prompt) => {
-        capturedPrompt = prompt;
-        return { ok: true, newConversationId: '11111111-2222-3333-4444-555555555555' };
-      },
-    });
-    assert.equal(forked.terminationBehavior, 'terminate');
-    assert.match(
-      forked.injectSteps[0].errorMessage.userMessage,
-      /conversation:\/\/11111111-2222-3333-4444-555555555555/
+    // Pasting !fork a1b2c3d4 in the SAME thread refuses cleanly at 0 tokens
+    const sameThread = evaluate(
+      { ...base, lastUserInput: '!fork a1b2c3d4' },
+      { now: fx.now + 3, statePath: fx.statePath }
     );
-    assert.match(capturedPrompt, /Fix the remaining readiness test and open the PR/);
-    assert.match(capturedPrompt, /\/swarm wait what\?/);
-    assert.match(capturedPrompt, /conversation:\/\/conv-fork-test/);
+    assert.equal(sameThread.terminationBehavior, 'terminate');
+    assert.match(sameThread.injectSteps[0].errorMessage.userMessage, /already conversation a1b2c3d4/);
+
+    // Pasting !fork a1b2c3d4 in a NEW thread injects handoff systemMessage and lets Turn 1 run
+    const resumed = evaluate(
+      {
+        conversationId: 'ffffffff-0000-1111-2222-333344445555',
+        lastUserInput: '!fork a1b2c3d4 focus on PR #34',
+        invocationNum: 1,
+      },
+      { now: fx.now + 5, statePath: fx.statePath }
+    );
+    assert.equal(resumed.terminationBehavior, undefined);
+    assert.equal(resumed.injectSteps.length, 1);
+    assert.equal(resumed.injectSteps[0].systemMessage.metadata, undefined);
+    const sysMsg = resumed.injectSteps[0].systemMessage.systemMessage;
+    assert.match(sysMsg, /\[a1b2c3d4\]\(conversation:\/\/a1b2c3d4-1111-2222-3333-444455556666\)/);
+    assert.match(sysMsg, /Fix the remaining readiness test and open the PR/);
+    assert.match(sysMsg, /\/swarm wait what\?/);
+    assert.match(sysMsg, /focus on PR #34/);
+    assert.ok(sysMsg.includes(fx.transcript));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('bare !fork registers current thread and prints standalone !fork <shortId> line', () => {
+  const fx = makeFixture();
+  try {
+    const convId = 'deadbeef-1234-5678-9abc-def012345678';
+    const res = evaluate(
+      {
+        conversationId: convId,
+        transcriptPath: fx.transcript,
+        lastUserInput: '!fork',
+        invocationNum: 1,
+      },
+      { now: fx.now, statePath: fx.statePath }
+    );
+    assert.equal(res.terminationBehavior, 'terminate');
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /\n\n!fork deadbeef$/);
+
+    // Unknown ID reports a clear message
+    const missing = evaluate(
+      {
+        conversationId: 'other-conv-id',
+        lastUserInput: '!fork 99999999',
+        invocationNum: 1,
+      },
+      { now: fx.now + 1, statePath: fx.statePath }
+    );
+    assert.equal(missing.terminationBehavior, 'terminate');
+    assert.match(missing.injectSteps[0].errorMessage.userMessage, /No saved handoff state found/);
   } finally {
     fx.cleanup();
   }
@@ -563,146 +597,4 @@ test('PreToolUse tamper guard blocks subagents from running contextuate config o
     },
   });
   assert.equal(denyUninstall.decision, 'deny');
-});
-
-test('invokeForkCli resolves ctxu8 next to execPath and prepends execDir to PATH', () => {
-  if (process.platform === 'win32') return;
-  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-fork-bin-'));
-  try {
-    const nodeLink = path.join(tmpBin, 'node');
-    fs.symlinkSync(process.execPath, nodeLink);
-    const fakeCtxu8 = path.join(tmpBin, 'ctxu8');
-    fs.writeFileSync(
-      fakeCtxu8,
-      '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ conversationId: "forked-123" }) + "\\n");\n',
-      { mode: 0o755 }
-    );
-    const res = invokeForkCli('orig-456', 'handoff prompt', {
-      execDir: tmpBin,
-      envPath: '/usr/bin:/bin',
-    });
-    assert.deepEqual(res, { ok: true, newConversationId: 'forked-123' });
-  } finally {
-    fs.rmSync(tmpBin, { recursive: true, force: true });
-  }
-});
-
-test('invokeForkCli passes shell:true for .cmd on win32 and prepends execDir to PATH', () => {
-  const calls = [];
-  const res = invokeForkCli('orig-789', 'handoff', {
-    platform: 'win32',
-    execDir: '/fake/node/bin',
-    envPath: '/usr/bin',
-    execFile: (bin, args, opts) => {
-      calls.push({ bin, args, opts });
-      return JSON.stringify({ id: 'win-fork-1' });
-    },
-  });
-  assert.deepEqual(res, { ok: true, newConversationId: 'win-fork-1' });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].bin, path.join('/fake/node/bin', 'ctxu8.cmd'));
-  assert.equal(calls[0].opts.shell, true);
-  assert.ok(calls[0].opts.env.PATH.startsWith('/fake/node/bin' + path.delimiter));
-});
-
-test('resolveCliSurfaceContext reads project_id and workspace cwd for antigravity-cli only', () => {
-  const desktopCtx = resolveCliSurfaceContext('/home/alice/.gemini/antigravity/brain/c1/.system_generated/logs/transcript_full.jsonl', 'c1');
-  assert.equal(desktopCtx, null);
-
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-cli-surface-'));
-  try {
-    const cliDir = path.join(root, '.gemini', 'antigravity-cli');
-    fs.mkdirSync(cliDir, { recursive: true });
-    const dbPath = path.join(cliDir, 'conversation_summaries.db');
-    const wsPath = path.join(root, 'workspace');
-    fs.mkdirSync(wsPath, { recursive: true });
-    const wsUri = pathToFileURL(wsPath).href;
-
-    const db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT, workspace_uris TEXT)');
-    db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)').run(
-      'conv-cli-1',
-      'proj-uuid-123',
-      JSON.stringify([wsUri])
-    );
-    db.close();
-
-    const transcript = path.join(cliDir, 'brain', 'conv-cli-1', '.system_generated', 'logs', 'transcript_full.jsonl');
-    const ctx = resolveCliSurfaceContext(transcript, 'conv-cli-1');
-    assert.equal(ctx.projectId, 'proj-uuid-123');
-    assert.equal(ctx.cwd, wsPath);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('!fork uses agy CLI fork at 0 tokens on antigravity-cli when LS env vars are absent', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-agy-fork-'));
-  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
-  const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
-  delete process.env.ANTIGRAVITY_LS_ADDRESS;
-  delete process.env.ANTIGRAVITY_CSRF_TOKEN;
-  try {
-    const cliDir = path.join(root, '.gemini', 'antigravity-cli');
-    const logDir = path.join(cliDir, 'brain', 'conv-agy-1', '.system_generated', 'logs');
-    fs.mkdirSync(logDir, { recursive: true });
-    const transcript = path.join(logDir, 'transcript_full.jsonl');
-    const statePath = path.join(root, 'state.json');
-    const now = 1_800_000_000;
-    writeTranscript(transcript, { stepIdx: 40, createdEpoch: now - 4000, inp: 10000, cr: 160000 });
-
-    const base = {
-      conversationId: 'conv-agy-1',
-      transcriptPath: transcript,
-      invocationNum: 1,
-    };
-    const stop1 = evaluate(
-      { ...base, lastUserInput: 'Verify npm publish status' },
-      { now, statePath }
-    );
-    assert.equal(stop1.terminationBehavior, 'terminate');
-
-    let captured = null;
-    const res = evaluate(
-      { ...base, lastUserInput: '!fork' },
-      {
-        now: now + 5,
-        statePath,
-        agyFork: (params) => {
-          captured = params;
-          return { ok: true, newConversationId: 'agy-fresh-999' };
-        },
-      }
-    );
-    assert.equal(res.terminationBehavior, 'terminate');
-    assert.match(res.injectSteps[0].errorMessage.userMessage, /conversation:\/\/agy-fresh-999/);
-    assert.match(res.injectSteps[0].errorMessage.userMessage, /0 tokens spent here/);
-    assert.match(captured.prompt, /Verify npm publish status/);
-    assert.match(captured.prompt, /conversation:\/\/conv-agy-1/);
-  } finally {
-    if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
-    if (prevCsrf !== undefined) process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('invokeAgyCliFork reads init conversation_id from stream-json stdout', () => {
-  if (process.platform === 'win32') return;
-  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-fake-agy-'));
-  try {
-    const fakeAgy = path.join(tmpBin, 'agy');
-    fs.writeFileSync(
-      fakeAgy,
-      `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ event: "init", conversation_id: "stream-id-777" }) + "\\n");\n`,
-      { mode: 0o755 }
-    );
-    const res = invokeAgyCliFork({
-      prompt: 'handoff prompt',
-      projectId: 'proj-1',
-      options: { agyBins: [fakeAgy], timeoutMs: 3000 },
-    });
-    assert.deepEqual(res, { ok: true, newConversationId: 'stream-id-777' });
-  } finally {
-    fs.rmSync(tmpBin, { recursive: true, force: true });
-  }
 });
