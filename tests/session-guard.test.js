@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { evaluate } from '../harnesses/antigravity/hooks/session-guard.mjs';
+import { evaluate, invokeForkCli } from '../harnesses/antigravity/hooks/session-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOOK_PATH = path.resolve(__dirname, '..', 'harnesses', 'antigravity', 'hooks', 'session-guard.mjs');
@@ -557,4 +557,44 @@ test('PreToolUse tamper guard blocks subagents from running contextuate config o
     },
   });
   assert.equal(denyUninstall.decision, 'deny');
+});
+
+test('invokeForkCli resolves ctxu8 next to execPath and prepends execDir to PATH', () => {
+  if (process.platform === 'win32') return;
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-fork-bin-'));
+  try {
+    const nodeLink = path.join(tmpBin, 'node');
+    fs.symlinkSync(process.execPath, nodeLink);
+    const fakeCtxu8 = path.join(tmpBin, 'ctxu8');
+    fs.writeFileSync(
+      fakeCtxu8,
+      '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ conversationId: "forked-123" }) + "\\n");\n',
+      { mode: 0o755 }
+    );
+    const res = invokeForkCli('orig-456', 'handoff prompt', {
+      execDir: tmpBin,
+      envPath: '/usr/bin:/bin',
+    });
+    assert.deepEqual(res, { ok: true, newConversationId: 'forked-123' });
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test('invokeForkCli passes shell:true for .cmd on win32 and prepends execDir to PATH', () => {
+  const calls = [];
+  const res = invokeForkCli('orig-789', 'handoff', {
+    platform: 'win32',
+    execDir: '/fake/node/bin',
+    envPath: '/usr/bin',
+    execFile: (bin, args, opts) => {
+      calls.push({ bin, args, opts });
+      return JSON.stringify({ id: 'win-fork-1' });
+    },
+  });
+  assert.deepEqual(res, { ok: true, newConversationId: 'win-fork-1' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].bin, path.join('/fake/node/bin', 'ctxu8.cmd'));
+  assert.equal(calls[0].opts.shell, true);
+  assert.ok(calls[0].opts.env.PATH.startsWith('/fake/node/bin' + path.delimiter));
 });

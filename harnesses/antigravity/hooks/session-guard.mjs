@@ -363,7 +363,7 @@ function buildForkPrompt({ conversationId, transcriptPath, blockedReason, blocke
   return lines.join('\n');
 }
 
-function invokeForkCli(conversationId, prompt) {
+export function invokeForkCli(conversationId, prompt, options = {}) {
   const args = [
     'agy',
     'conversation',
@@ -377,12 +377,35 @@ function invokeForkCli(conversationId, prompt) {
     prompt,
     '--json',
   ];
-  const bins = process.platform === 'win32' ? ['ctxu8.cmd', 'contextuate.cmd', 'ctxu8', 'contextuate'] : ['ctxu8', 'contextuate'];
+  const platform = options.platform || process.platform;
+  const execDir = options.execDir || path.dirname(process.execPath);
+  const currentPath = options.envPath !== undefined ? options.envPath : (process.env.PATH || '');
+  const pathParts = currentPath ? currentPath.split(path.delimiter).filter(Boolean) : [];
+  const childPath = execDir && !pathParts.includes(execDir)
+    ? [execDir, ...pathParts].join(path.delimiter)
+    : currentPath;
+  const childEnv = { ...process.env, PATH: childPath };
+
+  const names = platform === 'win32'
+    ? ['ctxu8.cmd', 'contextuate.cmd', 'ctxu8', 'contextuate']
+    : ['ctxu8', 'contextuate'];
+  const bins = [
+    ...(execDir ? names.map((name) => path.join(execDir, name)) : []),
+    ...names,
+  ];
+  const runExecFile = options.execFile || execFileSync;
+
   let lastErr = null;
   for (const bin of bins) {
     try {
-      const out = execFileSync(bin, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
-      const parsed = JSON.parse(out.trim());
+      const out = runExecFile(bin, args, {
+        encoding: 'utf8',
+        timeout: 10_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+        ...(platform === 'win32' && bin.toLowerCase().endsWith('.cmd') ? { shell: true } : {}),
+      });
+      const parsed = JSON.parse(String(out || '').trim());
       const newId = parsed.conversationId || parsed.id || (parsed.conversation && parsed.conversation.id);
       if (newId) return { ok: true, newConversationId: String(newId) };
     } catch (err) {
