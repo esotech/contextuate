@@ -73,10 +73,17 @@ export function loadUserConfig(configPath = getUserConfigPath()) {
 }
 
 function writeConfigAtomic(configPath, data) {
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${configPath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, configPath);
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(dir, 0o700);
+      fs.chmodSync(configPath, 0o600);
+    } catch {}
+  }
 }
 
 /**
