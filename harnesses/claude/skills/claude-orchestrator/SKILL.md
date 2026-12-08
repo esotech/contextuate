@@ -32,7 +32,8 @@ Vendor-neutral Claude Code orchestration balancing **zero regressions** with **5
 2. **No Silent Workarounds:** Surface every temporary shim in closeout, link a tracking issue, and annotate code with `WORKAROUND(org/repo#N): ...`.
 3. **After editing:** Run `contextuate debt-sweep --diff` and perform a read-only **Diff Critic** pass reviewing only `git diff` against the Regression Fence.
 
-## 4. Subagent Hygiene
+## 4. Subagent Hygiene & Session Launch Spec
 
 - Keep canonical subagents in `.agents/agents/<id>.md` (never declare `tools:` frontmatter; use `disallowedTools: [Edit, Write]` for read-only critics).
 - Keep subagent return payloads concise (5–10 lines + file paths + open decisions).
+- **Session Launch Spec:** Whenever suggesting a prompt for a new session or Clean Switch handoff, always prefix it with: **Project**, **Model & Effort** (`Haiku` / `Sonnet` / `Opus`), **Mode & Features** (`Solo` / `Plan Mode` / `Subagents` / `Agent Teams`), and a 1-line rationale.

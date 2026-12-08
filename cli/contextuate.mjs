@@ -7,6 +7,8 @@ import { parseBudgetArgs, printBudgetHelp, runCheckBudgets } from './check-budge
 import { parseDebtArgs, printDebtHelp, runDebtSweep } from './debt-sweep.mjs';
 import { parseIndexArgs, printIndexHelp, runIndexRepo } from './index-repo.mjs';
 import { parseHooksArgs, printHooksHelp, runHooks } from './hooks.mjs';
+import { parseConfigArgs, printConfigHelp, runConfig } from './runtime-config.mjs';
+import { parseAgyArgs, printAgyHelp, runAgy } from './agy.mjs';
 import { maybeCheckForUpdate } from './update-check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +20,7 @@ function printMainHelp() {
 
 Usage:
   contextuate <command> [options]
+  ctxu8 <command> [options]          (short CLI alias)
 
 Commands:
   link-agents    Project .agents/{skills,agents} into harness-specific paths (bans tools:)
@@ -25,6 +28,8 @@ Commands:
   debt-sweep     Fast (<1s) scan for unlinked workarounds, long switches, mega-files, dup symbols
   index-repo     Generate .cache/codebase_index.md (<= 8 KB) + optional git hooks
   hooks          Install, check, or uninstall per-harness lifecycle hooks (--harness <name>)
+  config         View or update ~/.contextuate/config.json (show|get|set|enable|disable)
+  agy            Antigravity CLI utilities: Remote Control daemon (restart/update/status/logs) & conversation CRUD
 
 Options:
   --no-update-check  Skip the once-per-version update check for this invocation
@@ -84,12 +89,29 @@ try {
       const res = runIndexRepo(parsed.repo, parsed);
       exitCode = res.ok ? 0 : 1;
     }
+  } else if (cmd === 'config') {
+    const parsed = parseConfigArgs(rest);
+    if (parsed.help) {
+      printConfigHelp();
+    } else {
+      const res = runConfig(parsed);
+      if (!res.ok && res.error) console.error(res.error);
+      exitCode = res.ok ? 0 : 1;
+    }
   } else if (cmd === 'hooks') {
     const parsed = parseHooksArgs(rest);
     if (parsed.help) {
       printHooksHelp();
     } else {
       const res = runHooks(parsed.action, parsed);
+      exitCode = res.ok ? 0 : 1;
+    }
+  } else if (cmd === 'agy') {
+    const parsed = parseAgyArgs(rest);
+    if (parsed.help) {
+      printAgyHelp(parsed.action);
+    } else {
+      const res = await runAgy(parsed.action, parsed);
       exitCode = res.ok ? 0 : 1;
     }
   } else {

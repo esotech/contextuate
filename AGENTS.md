@@ -8,6 +8,7 @@ Public, vendor-neutral open-source repository for **Contextuate v3** (`@esotech/
 2. **Zero Runtime Dependencies (Node.js Only — Never Python):** All CLI commands (`cli/*.mjs`) and lifecycle hooks (`harnesses/*/hooks/*.mjs`) must be standardized on zero-dependency Node.js 26 LTS ESM (`node:*` built-ins only). Never write hooks in Python or introduce secondary runtimes; Node.js is already required by the package and keeps hooks portable across macOS, Linux, and Windows.
 3. **Self-Enforced Budgets:** Keep this file `<= 6 KB`, every `SKILL.md` body `<= 3.5 KB` and `description <= 240` chars, and `.cache/codebase_index.md <= 8 KB`. Verify with `npm run check:budgets`.
 4. **No Silent Workarounds:** Tag approved temporary workarounds `WORKAROUND(esotech/contextuate#N): ...` and run `npm run debt:sweep`.
+5. **Structured User Config (`~/.contextuate/config.json`):** Whenever adding a new hook, guard, or configurable CLI feature, always add a structured, self-documenting settings block in `cli/runtime-config.mjs` (`~/.contextuate/config.json`, e.g. `hooks.<name>.{enabled, stages, settings}`) with descriptive field names and safe defaults so users can inspect and override every knob cleanly.
 
 ## Commands
 
@@ -22,8 +23,8 @@ Public, vendor-neutral open-source repository for **Contextuate v3** (`@esotech/
 ## Architecture Map
 
 - `standard/` — Harness-neutral standards (`CORE.md`, `DOCS-LAYOUT.md`, `PROMPT-CACHING.md`, `MULTI-ROOT.md`).
-- `harnesses/{antigravity,claude,codex}/` — Segregated per-harness standards, hooks, and orchestrator skills.
+- `harnesses/{antigravity,claude,codex}/` — Segregated per-harness standards, hooks, and skills (`gemini-orchestrator`, `ctxu8-agy-conversations`, `ctxu8-agy-daemon`, `claude-orchestrator`, `codex-orchestrator`).
 - `skills/multi-harness-authoring/` — Cross-harness authoring skill + frontmatter reference matrix.
-- `cli/` — Zero-dependency Node 26 ESM CLI (`link-agents`, `check-budgets`, `debt-sweep`, `index-repo`, `hooks`).
+- `cli/` — Zero-dependency Node 26 ESM CLI (`contextuate` / `ctxu8`: `link-agents`, `check-budgets`, `debt-sweep`, `index-repo`, `hooks`, `agy`, `agy conversation`).
 - `docs/` — GitHub Pages site (`https://contextuate.md/`).
 - `tests/` — Zero-dependency Node 26 unit suites (`node --test`) and `public-boundary.test.js`.

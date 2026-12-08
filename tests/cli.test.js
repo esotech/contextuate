@@ -10,7 +10,7 @@ import { runLinkAgents } from '../cli/link-agents.mjs';
 import { runCheckBudgets } from '../cli/check-budgets.mjs';
 import { runDebtSweep } from '../cli/debt-sweep.mjs';
 import { runIndexRepo } from '../cli/index-repo.mjs';
-import { runHooks } from '../cli/hooks.mjs';
+import { isNodeInNonInteractivePath, runHooks } from '../cli/hooks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -475,6 +475,133 @@ test('hooks installs named session-guard group, migrates legacy v3.0.0 entries, 
     });
     assert.equal(after.hooks.PreInvocation.length, 1);
     assert.equal(after.hooks.PreInvocation[0].command, 'echo custom');
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('isNodeInNonInteractivePath probes minimal system PATH and verifies it matches execPath', () => {
+  if (process.platform === 'win32') return;
+  const emptyDir = makeTempDir('ctx-empty-path-');
+  const fakeBin = makeTempDir('ctx-fake-node-');
+  const prevPath = process.env.PATH;
+  try {
+    // Empty PATH returns false even when interactive PATH contains node
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: emptyDir } }), false);
+    // PATH containing the active node binary returns true
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: path.dirname(process.execPath) } }), true);
+    // PATH containing a *different* node binary returns false so install pins process.execPath
+    fs.writeFileSync(path.join(fakeBin, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(isNodeInNonInteractivePath({ env: { PATH: fakeBin } }), false);
+    // Adding a fake node dir to process.env.PATH must NOT fool the default minimal-PATH probe
+    process.env.PATH = `${fakeBin}:${prevPath || ''}`;
+    const expectedSystemHasNode = isNodeInNonInteractivePath({
+      env: { PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' },
+    });
+    assert.equal(isNodeInNonInteractivePath(), expectedSystemHasNode);
+  } finally {
+    process.env.PATH = prevPath;
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+test('link-agents preserves existing .codex/config.toml custom tables and markers across check and prune', () => {
+  const tmp = makeTempDir('ctx-codex-merge-');
+  try {
+    writeFile(tmp, 'AGENTS.md', '# Codex Merge Test\n');
+    writeFile(
+      tmp,
+      '.agents/agents/reviewer.md',
+      '---\nname: reviewer\ndescription: Read-only reviewer.\ndisallowedTools: [Edit, Write]\n---\n\nReview only.\n'
+    );
+    writeFile(
+      tmp,
+      '.agents/agents/builder.md',
+      '---\nname: builder\ndescription: Code builder.\n---\n\nBuild cleanly.\n'
+    );
+    writeFile(
+      tmp,
+      '.codex/config.toml',
+      [
+        '[mcp_servers.custom]',
+        'command = "npx"',
+        'args = ["-y", "custom-mcp"]',
+        '',
+        '[features]',
+        'multi_agent = true',
+        'custom_flag = true',
+        '',
+      ].join('\n')
+    );
+
+    const linked = runLinkAgents(tmp, { harnesses: ['codex'], quiet: true });
+    assert.equal(linked.ok, true);
+
+    const afterFirst = fs.readFileSync(path.join(tmp, '.codex/config.toml'), 'utf8');
+    assert.match(afterFirst, /\[mcp_servers\.custom\]/);
+    assert.match(afterFirst, /custom_flag = true/);
+    assert.equal((afterFirst.match(/^\s*\[features\]/gm) || []).length, 1);
+    assert.match(afterFirst, /# BEGIN contextuate link-agents/);
+    assert.match(afterFirst, /\[agents\.builder\]/);
+    assert.match(afterFirst, /\[agents\.reviewer\]/);
+    assert.match(afterFirst, /# END contextuate link-agents/);
+
+    const checkClean = runLinkAgents(tmp, { harnesses: ['codex'], check: true, quiet: true });
+    assert.equal(checkClean.ok, true);
+    assert.equal(checkClean.drift.length, 0);
+
+    fs.unlinkSync(path.join(tmp, '.agents/agents/builder.md'));
+    const checkDrift = runLinkAgents(tmp, { harnesses: ['codex'], check: true, quiet: true });
+    assert.equal(checkDrift.ok, false);
+    assert.ok(checkDrift.drift.includes('.codex/config.toml'));
+
+    const relinked = runLinkAgents(tmp, { harnesses: ['codex'], quiet: true });
+    assert.equal(relinked.ok, true);
+    const afterPrune = fs.readFileSync(path.join(tmp, '.codex/config.toml'), 'utf8');
+    assert.match(afterPrune, /\[mcp_servers\.custom\]/);
+    assert.match(afterPrune, /custom_flag = true/);
+    assert.equal(afterPrune.includes('[agents.builder]'), false);
+    assert.match(afterPrune, /\[agents\.reviewer\]/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks reports not-implemented on explicit claude/codex install/uninstall and keeps status/mixed detect clear', () => {
+  const fakeHome = makeTempDir('ctx-hooks-info-');
+  try {
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+
+    const claudeInst = runHooks('install', { harness: 'claude', homeDir: fakeHome, quiet: true });
+    assert.equal(claudeInst.ok, false);
+    assert.equal(claudeInst.results[0].notImplemented, true);
+    assert.match(claudeInst.results[0].message, /not yet implemented/i);
+
+    const codexUninst = runHooks('uninstall', { harness: 'codex', homeDir: fakeHome, quiet: true });
+    assert.equal(codexUninst.ok, false);
+    assert.equal(codexUninst.results[0].notImplemented, true);
+
+    const detectOnlyInfo = runHooks('install', { homeDir: fakeHome, quiet: true });
+    assert.equal(detectOnlyInfo.ok, false);
+
+    const claudeStatus = runHooks('status', { harness: 'claude', homeDir: fakeHome, quiet: true });
+    assert.equal(claudeStatus.ok, true);
+
+    // Adding Antigravity lets detect install Antigravity while cleanly skipping Claude
+    fs.mkdirSync(path.join(fakeHome, '.gemini/config'), { recursive: true });
+    const mixedInstall = runHooks('install', {
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(mixedInstall.ok, true);
+    const agyRes = mixedInstall.results.find((r) => r.harness === 'antigravity');
+    const claudeRes = mixedInstall.results.find((r) => r.harness === 'claude');
+    assert.equal(agyRes.ok, true);
+    assert.equal(claudeRes.notImplemented, true);
+    assert.equal(claudeRes.skipped, true);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

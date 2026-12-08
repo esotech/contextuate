@@ -37,7 +37,7 @@ echo -e "${BLUE}[INFO] Installing @esotech/contextuate globally...${NC}"
 npm install -g @esotech/contextuate
 
 echo ""
-echo -e "${GREEN}[OK] Installed contextuate v$(contextuate --version)${NC}"
+echo -e "${GREEN}[OK] Installed contextuate v$(contextuate --version) (short alias: ctxu8)${NC}"
 echo ""
 echo "Next steps:"
 echo "  contextuate check-budgets                      # enforce AGENTS.md & SKILL.md budgets"

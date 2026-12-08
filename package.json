@@ -1,13 +1,14 @@
 {
   "name": "@esotech/contextuate",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Deterministic lifecycle hooks, context budget checks, prompt-cache optimization, and modular per-harness adapters for AI coding assistants.",
   "type": "module",
   "engines": {
     "node": ">=26.0.0"
   },
   "bin": {
-    "contextuate": "./cli/contextuate.mjs"
+    "contextuate": "./cli/contextuate.mjs",
+    "ctxu8": "./cli/contextuate.mjs"
   },
   "exports": {
     "./cli/link-agents": "./cli/link-agents.mjs",
@@ -15,6 +16,8 @@
     "./cli/debt-sweep": "./cli/debt-sweep.mjs",
     "./cli/index-repo": "./cli/index-repo.mjs",
     "./cli/hooks": "./cli/hooks.mjs",
+    "./cli/agy": "./cli/agy.mjs",
+    "./cli/agy-conversation": "./cli/agy-conversation.mjs",
     "./cli/update-check": "./cli/update-check.mjs"
   },
   "files": [

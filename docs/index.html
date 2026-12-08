@@ -305,13 +305,15 @@
                             <li>Enforces 24,000-byte per-file truncation cap &amp; 20k aggregate token budgets</li>
                             <li>Pre-call <code>session-guard.mjs</code> in <code>~/.gemini/config/hooks.json</code> with zero-token <code>metadata.user_markdown</code> banners</li>
                             <li>Optional <code>--agy-json</code> emits canonical AGY 2.0 <code>toolNames</code></li>
-                            <li>Includes vendor-neutral <code>gemini-orchestrator</code> skill (&le; 3.5 KB)</li>
+                            <li>Includes Antigravity skills: <code>gemini-orchestrator</code>, <code>ctxu8-agy-conversations</code>, and <code>ctxu8-agy-daemon</code> (&le; 3.5 KB each)</li>
+                            <li><code>ctxu8 agy</code> (short alias for <code>contextuate</code>) detached daemon restart/update &amp; surface-safe <code>ConversationService</code> CLI</li>
                         </ul>
                         <a href="https://github.com/esotech/contextuate/blob/main/harnesses/antigravity/STANDARD.md" target="_blank" rel="noopener">Read harnesses/antigravity/STANDARD.md &rarr;</a>
                     </div>
                     <div>
                         <pre><code>contextuate hooks install --harness antigravity
-contextuate hooks check --harness antigravity
+ctxu8 agy status
+ctxu8 agy conversation models
 contextuate link-agents --agy-json</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
                     </div>
                 </div>

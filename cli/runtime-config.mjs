@@ -1,0 +1,376 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = path.resolve(__dirname, '..');
+
+export const CONFIG_VERSION = 1;
+export const DEFAULT_UPDATE_INTERVAL_MIN = 1440; // 24 hours
+export const MIN_UPDATE_INTERVAL_MIN = 10; // Hard floor to avoid slamming GitHub
+
+export const DEFAULT_SESSION_GUARD_HOOK = Object.freeze({
+  enabled: true,
+  stages: Object.freeze({
+    PreInvocation: true,
+    PreToolUse: true,
+  }),
+  settings: Object.freeze({
+    modelGuard: true,
+    fanoutGuard: true,
+    tamperGuard: true,
+    staleCacheLargeThreadIdleMinutes: 60,
+    staleCacheLargeThreadMinTokens: 150_000,
+    staleCacheMediumThreadIdleMinutes: 120,
+    staleCacheMediumThreadMinTokens: 80_000,
+    contextNudgeTokens: 180_000,
+    contextCeilingTokens: 250_000,
+    contextCeilingStepTokens: 100_000,
+  }),
+});
+
+export function getPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
+    return String(pkg.version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export function getUserConfigPath(overridePath) {
+  const envPath = (process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+  if (overridePath) return overridePath;
+  if (envPath) return envPath;
+  return path.join(os.homedir(), '.contextuate', 'config.json');
+}
+
+export function clampUpdateInterval(minutes) {
+  const num = Number(minutes);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_UPDATE_INTERVAL_MIN;
+  return Math.max(MIN_UPDATE_INTERVAL_MIN, Math.trunc(num));
+}
+
+function defaultRuntime() {
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    nodePath: process.execPath,
+    nodeVersion: process.version,
+    geminiConfigDir: path.join(os.homedir(), '.gemini', 'config'),
+  };
+}
+
+export function loadUserConfig(configPath = getUserConfigPath()) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      return raw;
+    }
+  } catch {}
+  return {};
+}
+
+function writeConfigAtomic(configPath, data) {
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const tmpPath = `${configPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpPath, configPath);
+}
+
+/**
+ * Ensure ~/.contextuate/config.json exists with current OS/runtime metadata,
+ * default sessionGuard settings, and a clamped updateCheckIntervalMinutes (>= 10).
+ */
+export function ensureUserConfig(options = {}) {
+  const configPath = getUserConfigPath(options.configPath);
+  const existing = loadUserConfig(configPath);
+  const prevUpdates =
+    existing.updates && typeof existing.updates === 'object' && !Array.isArray(existing.updates)
+      ? existing.updates
+      : {};
+  const prevHooks =
+    existing.hooks && typeof existing.hooks === 'object' && !Array.isArray(existing.hooks)
+      ? existing.hooks
+      : {};
+  const prevSg =
+    prevHooks.sessionGuard &&
+    typeof prevHooks.sessionGuard === 'object' &&
+    !Array.isArray(prevHooks.sessionGuard)
+      ? prevHooks.sessionGuard
+      : {};
+  const prevStages =
+    prevSg.stages && typeof prevSg.stages === 'object' && !Array.isArray(prevSg.stages)
+      ? prevSg.stages
+      : {};
+  const prevSettings =
+    prevSg.settings && typeof prevSg.settings === 'object' && !Array.isArray(prevSg.settings)
+      ? prevSg.settings
+      : {};
+
+  const clampedInterval = clampUpdateInterval(
+    prevUpdates.intervalMinutes ?? DEFAULT_UPDATE_INTERVAL_MIN
+  );
+
+  const merged = {
+    version: CONFIG_VERSION,
+    installedVersion: getPackageVersion(),
+    runtime: {
+      ...defaultRuntime(),
+      ...(existing.runtime && typeof existing.runtime === 'object' ? existing.runtime : {}),
+      platform: process.platform,
+      arch: process.arch,
+      nodePath: process.execPath,
+      nodeVersion: process.version,
+    },
+    updates: {
+      enabled: prevUpdates.enabled !== false,
+      autoUpdate: prevUpdates.autoUpdate === true,
+      intervalMinutes: clampedInterval,
+      lastCheckedAt: prevUpdates.lastCheckedAt || null,
+      latestVersion: prevUpdates.latestVersion || null,
+    },
+    hooks: {
+      ...prevHooks,
+      sessionGuard: {
+        enabled: prevSg.enabled !== false,
+        stages: {
+          ...DEFAULT_SESSION_GUARD_HOOK.stages,
+          ...prevStages,
+        },
+        settings: {
+          ...DEFAULT_SESSION_GUARD_HOOK.settings,
+          ...prevSettings,
+        },
+      },
+    },
+  };
+
+  try {
+    writeConfigAtomic(configPath, merged);
+    writeConfigReadme(path.join(path.dirname(configPath), 'README.md'));
+  } catch {}
+
+  return { configPath, config: merged };
+}
+
+function writeConfigReadme(readmePath) {
+  const content = `# Contextuate User Config (\`~/.contextuate/config.json\`)
+
+Generated automatically by \`contextuate\`. Edit with \`contextuate config <show|get|set|enable|disable>\`
+(never hand-add comments to \`config.json\` — it must stay valid JSON).
+
+## Sections
+
+- \`runtime\` — Auto-detected OS (\`platform\`, \`arch\`), pinned \`nodePath\`, and \`geminiConfigDir\`.
+- \`updates\`
+  - \`enabled\` (\`true\`) — Check for newer releases (notification only).
+  - \`autoUpdate\` (\`false\`) — Never silently auto-apply CLI/skill updates unless explicitly enabled.
+  - \`intervalMinutes\` (\`1440\`, min \`10\`) — Update-check throttle window (clamped >= 10m).
+- \`hooks.sessionGuard\`
+  - \`enabled\` (\`true\`) — Master switch for the Antigravity session guard.
+  - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork\`.
+  - \`stages.PreToolUse\` (\`true\`) — Blocks Carbon inheritance/fan-out in \`invoke_subagent\`/\`swarm\` and subagent tampering.
+  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\`.
+  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\`, and Carbon inheritance in \`PreToolUse\`.
+  - \`settings.tamperGuard\` (\`true\`) — Block subagents/swarm workers from modifying guard files, config, or running \`contextuate config\`.
+  - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`)
+  - \`settings.staleCacheMediumThreadIdleMinutes\` (\`120\`) / \`staleCacheMediumThreadMinTokens\` (\`80000\`)
+  - \`settings.contextNudgeTokens\` (\`180000\`) / \`contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`)
+`;
+  try {
+    fs.mkdirSync(path.dirname(readmePath), { recursive: true });
+    fs.writeFileSync(readmePath, content, 'utf8');
+  } catch {}
+}
+
+export function printConfigHelp() {
+  console.log(`Usage: contextuate config <show|get|set|enable|disable> [key] [value]
+
+Examples:
+  contextuate config show
+  contextuate config get hooks.sessionGuard.settings.modelGuard
+  contextuate config disable hooks.sessionGuard.settings.modelGuard
+  contextuate config enable hooks.sessionGuard.settings.modelGuard
+  contextuate config set updates.intervalMinutes 60`);
+}
+
+export function parseConfigArgs(argv = []) {
+  const args = Array.isArray(argv) ? argv : [];
+  if (args.length === 0 || args.includes('-h') || args.includes('--help')) {
+    return { help: true };
+  }
+  const action = String(args[0] || '').toLowerCase();
+  return {
+    help: false,
+    action,
+    key: args[1] || '',
+    value: args[2],
+    json: args.includes('--json'),
+  };
+}
+
+function getNested(obj, dotPath) {
+  return dotPath.split('.').reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+}
+
+function setNested(obj, dotPath, val) {
+  const parts = dotPath.split('.').filter(Boolean);
+  if (parts.length === 0) return false;
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    if (!cur[k] || typeof cur[k] !== 'object' || Array.isArray(cur[k])) cur[k] = {};
+    cur = cur[k];
+  }
+  cur[parts[parts.length - 1]] = val;
+  return true;
+}
+
+function coerceValue(raw) {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (/^-?\d+$/.test(String(raw))) return Number.parseInt(raw, 10);
+  return raw;
+}
+
+export function runConfig(parsed, options = {}) {
+  const { configPath, config } = ensureUserConfig({ configPath: options.configPath });
+  const { action, key, value } = parsed;
+
+  if (action === 'show') {
+    if (!options.silent) console.log(JSON.stringify(config, null, 2));
+    return { ok: true, configPath, config };
+  }
+  if (action === 'get') {
+    if (!key) return { ok: false, error: 'Missing key for `config get <key>`.' };
+    const found = getNested(config, key);
+    if (!options.silent) console.log(JSON.stringify(found));
+    return { ok: found !== undefined, key, value: found };
+  }
+  if (action === 'enable' || action === 'disable' || action === 'set') {
+    if (!key) return { ok: false, error: `Missing key for \`config ${action} <key>\`.` };
+    const nextVal =
+      action === 'enable' ? true : action === 'disable' ? false : coerceValue(value);
+    if (action === 'set' && value === undefined) {
+      return { ok: false, error: 'Missing value for `config set <key> <value>`.' };
+    }
+    setNested(config, key, nextVal);
+    if (key === 'updates.intervalMinutes') {
+      config.updates.intervalMinutes = clampUpdateInterval(config.updates.intervalMinutes);
+    }
+    writeConfigAtomic(configPath, config);
+    const saved = getNested(config, key);
+    if (!options.silent) console.log(`${key} = ${JSON.stringify(saved)}`);
+    return { ok: true, configPath, key, value: saved };
+  }
+  return { ok: false, error: `Unknown config action "${action}". Use show, get, set, enable, or disable.` };
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+/**
+ * Programmatic, zero-daemon update check throttled by ~/.contextuate/config.json.
+ * Enforces a hard floor of MIN_UPDATE_INTERVAL_MIN (10 minutes) and auto-clamps
+ * any lower user override on disk so GitHub is never slammed.
+ */
+export async function maybeCheckForUpdate(options = {}) {
+  const currentVersion = options.currentVersion || getPackageVersion();
+  const envOff = (process.env.CONTEXTUATE_NO_UPDATE_CHECK || '').trim().toLowerCase();
+  if (envOff === '1' || envOff === 'true' || envOff === 'yes') {
+    return { checked: false, reason: 'disabled-by-env', currentVersion, updateAvailable: false };
+  }
+
+  const configPath = getUserConfigPath(options.configPath);
+  const existing = loadUserConfig(configPath);
+  const updates =
+    existing.updates && typeof existing.updates === 'object' ? { ...existing.updates } : {};
+
+  if (updates.enabled === false) {
+    return { checked: false, reason: 'disabled', currentVersion, updateAvailable: false };
+  }
+
+  const rawInterval = updates.intervalMinutes;
+  const intervalMin = clampUpdateInterval(rawInterval ?? DEFAULT_UPDATE_INTERVAL_MIN);
+  let clamped = false;
+  if (rawInterval !== undefined && rawInterval !== intervalMin) {
+    updates.intervalMinutes = intervalMin;
+    clamped = true;
+  }
+
+  const nowMs = options.nowMs ?? Date.now();
+  const lastMs = updates.lastCheckedAt ? Date.parse(updates.lastCheckedAt) : 0;
+  const elapsedMin = lastMs > 0 && Number.isFinite(lastMs) ? (nowMs - lastMs) / 60_000 : Infinity;
+
+  if (elapsedMin < intervalMin) {
+    if (clamped) {
+      try {
+        writeConfigAtomic(configPath, { ...existing, updates });
+      } catch {}
+    }
+    const latestVersion = updates.latestVersion || null;
+    return {
+      checked: false,
+      clamped,
+      reason: 'throttled',
+      currentVersion,
+      latestVersion,
+      updateAvailable: Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0),
+    };
+  }
+
+  const fetchLatest =
+    options.fetchLatest ||
+    (async () => {
+      const repo = options.repo || 'esotech/contextuate';
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs || 2000);
+      try {
+        const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'contextuate-cli' },
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const json = await res.json();
+        return typeof json.tag_name === 'string' ? json.tag_name.replace(/^v/, '') : null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+
+  const latestVersion = await fetchLatest();
+  updates.intervalMinutes = intervalMin;
+  updates.lastCheckedAt = new Date(nowMs).toISOString();
+  if (latestVersion) {
+    updates.latestVersion = latestVersion;
+  }
+
+  try {
+    writeConfigAtomic(configPath, {
+      version: CONFIG_VERSION,
+      ...existing,
+      installedVersion: currentVersion,
+      updates,
+    });
+  } catch {}
+
+  return {
+    checked: true,
+    clamped,
+    currentVersion,
+    latestVersion: updates.latestVersion || null,
+    updateAvailable: Boolean(
+      updates.latestVersion && compareSemver(updates.latestVersion, currentVersion) > 0
+    ),
+  };
+}

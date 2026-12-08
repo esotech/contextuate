@@ -25,7 +25,7 @@ Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude C
 
 ## 3-Minute Quickstart
 
-Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required).
+Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required). Installing `@esotech/contextuate` provides both `contextuate` and the short CLI alias **`ctxu8`**.
 
 ```bash
 # Install globally
@@ -66,6 +66,19 @@ contextuate hooks status
 # Install Antigravity PreInvocation session-guard.mjs (stale-cache hard stop + inline nudge)
 contextuate hooks install --harness antigravity
 contextuate hooks check --harness antigravity
+
+# Detached Antigravity Remote Control daemon restart / update (safe inside an active agent turn)
+contextuate agy restart          # Detached stop + start (reloads sidebar/project config)
+contextuate agy update           # Detached stop + `agy update` + start
+contextuate agy status           # Read-only daemon, PID, lock, and log status
+contextuate agy logs 30          # Tail recent restart logs
+
+# Surface-safe Antigravity ConversationService CLI (also available via `ctxu8`)
+ctxu8 agy conversation models    # List live models and thinking levels from `agy models`
+ctxu8 agy conversation find "my thread" --json
+ctxu8 agy conversation create --title "New Task" --model neon --thinking medium --prompt "..."
+ctxu8 agy conversation archive <uuid-or-query>
+ctxu8 agy conversation delete <uuid-or-query> --confirm <token>
 ```
 
 ---
@@ -80,7 +93,7 @@ contextuate/
 │   ├── PROMPT-CACHING.md            # Static prefix rules, reload tiers, empirical LRU cache curve
 │   └── MULTI-ROOT.md                # Hub-and-spoke placement & 2-pattern resources[0] rule
 ├── harnesses/                       # Segregated per-harness standards, hooks & orchestrators
-│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.mjs}, skills/gemini-orchestrator/
+│   ├── antigravity/                 # STANDARD.md, hooks/{hooks.json,session-guard.mjs}, skills/{gemini-orchestrator,ctxu8-agy-*}/
 │   ├── claude/                      # STANDARD.md (incl. Projects @AGENTS.md shim), hooks/, skills/claude-orchestrator/
 │   └── codex/                       # STANDARD.md, skills/codex-orchestrator/
 ├── skills/
@@ -91,7 +104,9 @@ contextuate/
 │   ├── check-budgets.mjs            # Hard size, description, and skill-collision checks
 │   ├── debt-sweep.mjs               # < 1s deterministic code-debt scanner
 │   ├── index-repo.mjs               # < 1s .cache/codebase_index.md (<= 8 KB) + git hooks
-│   └── hooks.mjs                    # Per-harness hook install / check / uninstall / status
+│   ├── hooks.mjs                    # Per-harness hook install / check / uninstall / status
+│   ├── agy.mjs                      # Detached Antigravity Remote Control restart, update, status, logs
+│   └── agy-conversation.mjs         # Surface-safe Antigravity ConversationService CLI (find/list/get/create/update/archive/delete/copy)
 ├── docs/                            # GitHub Pages -> https://contextuate.md/
 └── tests/                           # Zero-dependency Node 26 unit tests & strict public-boundary leak gate
 ```
