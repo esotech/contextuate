@@ -66,13 +66,11 @@ function detectFanoutCommand(userInput) {
 }
 
 function defaultStatePath() {
-  const override = (process.env.SESSION_GUARD_STATE_PATH || '').trim();
-  if (override) return override;
   return path.join(os.homedir(), '.gemini', 'config', 'scripts', '.session-guard-state.json');
 }
 
 function defaultConfigPath() {
-  const override = (process.env.SESSION_GUARD_CONFIG_PATH || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+  const override = (process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
   if (override) return override;
   const rootCfg = path.join(os.homedir(), '.contextuate', 'config.json');
   if (fs.existsSync(rootCfg)) return rootCfg;
@@ -111,38 +109,28 @@ function loadConfig(configPath) {
   return {};
 }
 
-function resolveInt(envName, cfgVal, fallback) {
-  const raw = (process.env[envName] || '').trim();
-  if (raw && /^-?\d+$/.test(raw)) {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isSafeInteger(parsed)) return parsed;
-  }
-  if (typeof cfgVal === 'number' && Number.isSafeInteger(cfgVal)) return cfgVal;
-  return fallback;
+function resolveInt(cfgVal, fallback) {
+  return typeof cfgVal === 'number' && Number.isSafeInteger(cfgVal) ? cfgVal : fallback;
 }
 
-function resolveBool(envName, cfgVal, fallback) {
-  const raw = (process.env[envName] || '').trim().toLowerCase();
-  if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
-  if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
-  if (typeof cfgVal === 'boolean') return cfgVal;
-  return fallback;
+function resolveBool(cfgVal, fallback) {
+  return typeof cfgVal === 'boolean' ? cfgVal : fallback;
 }
 
 function isDisabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_DISABLED', cfg.disabled, false);
+  return resolveBool(cfg.disabled, false);
 }
 
 function isModelGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_MODEL_GUARD', cfg.modelGuard, true);
+  return resolveBool(cfg.modelGuard, true);
 }
 
 function isFanoutGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_FANOUT_GUARD', cfg.fanoutGuard, true);
+  return resolveBool(cfg.fanoutGuard, true);
 }
 
 function isTamperGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_TAMPER_GUARD', cfg.tamperGuard, true);
+  return resolveBool(cfg.tamperGuard, true);
 }
 
 function matchesPrefix(userInput, prefixes) {
@@ -681,39 +669,15 @@ export function evaluate(payload, options = {}) {
   const idleMin = idleSec / 60;
   const ctx = last.context_tokens;
 
-  const staleMin1 = resolveInt(
-    'SESSION_GUARD_STALE_MIN_1',
-    cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1,
-    60
-  );
-  const staleTok1 = resolveInt(
-    'SESSION_GUARD_STALE_TOKENS_1',
-    cfg.staleCacheLargeThreadMinTokens ?? cfg.staleTokens1,
-    150_000
-  );
-  const staleMin2 = resolveInt(
-    'SESSION_GUARD_STALE_MIN_2',
-    cfg.staleCacheMediumThreadIdleMinutes ?? cfg.staleMin2,
-    120
-  );
-  const staleTok2 = resolveInt(
-    'SESSION_GUARD_STALE_TOKENS_2',
-    cfg.staleCacheMediumThreadMinTokens ?? cfg.staleTokens2,
-    80_000
-  );
-  const nudgeTok = resolveInt(
-    'SESSION_GUARD_NUDGE_TOKENS',
-    cfg.contextNudgeTokens ?? cfg.nudgeTokens,
-    180_000
-  );
-  const ceilingTok = resolveInt(
-    'SESSION_GUARD_CEILING_TOKENS',
-    cfg.contextCeilingTokens ?? cfg.ceilingTokens,
-    250_000
-  );
+  const staleMin1 = resolveInt(cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1, 60);
+  const staleTok1 = resolveInt(cfg.staleCacheLargeThreadMinTokens ?? cfg.staleTokens1, 150_000);
+  const staleMin2 = resolveInt(cfg.staleCacheMediumThreadIdleMinutes ?? cfg.staleMin2, 120);
+  const staleTok2 = resolveInt(cfg.staleCacheMediumThreadMinTokens ?? cfg.staleTokens2, 80_000);
+  const nudgeTok = resolveInt(cfg.contextNudgeTokens ?? cfg.nudgeTokens, 180_000);
+  const ceilingTok = resolveInt(cfg.contextCeilingTokens ?? cfg.ceilingTokens, 250_000);
   const ceilingStep = Math.max(
     10_000,
-    resolveInt('SESSION_GUARD_CEILING_STEP', cfg.contextCeilingStepTokens ?? cfg.ceilingStep, 100_000)
+    resolveInt(cfg.contextCeilingStepTokens ?? cfg.ceilingStep, 100_000)
   );
 
   const state = loadState(statePath);
