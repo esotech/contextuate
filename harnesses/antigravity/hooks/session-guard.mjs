@@ -488,7 +488,7 @@ export function invokeAgyCliFork({ prompt, projectId = '', cwd = '', model = 'ge
 
   const runSpawn = options.spawn || spawn;
   const pollMs = options.pollMs ?? 50;
-  const timeoutMs = options.timeoutMs ?? 6000;
+  const timeoutMs = options.timeoutMs ?? 4000;
   const outFile = path.join(os.tmpdir(), `ctxu8-agy-fork-${process.pid}-${Date.now()}.jsonl`);
 
   let outFd = null;
@@ -502,8 +502,10 @@ export function invokeAgyCliFork({ prompt, projectId = '', cwd = '', model = 'ge
     const child = runSpawn(agyBin, args, spawnOpts);
     if (child && typeof child.unref === 'function') child.unref();
 
+    let detectedId = '';
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      let persisted = false;
       try {
         const content = fs.readFileSync(outFile, 'utf8');
         for (const line of content.split('\n')) {
@@ -515,8 +517,15 @@ export function invokeAgyCliFork({ prompt, projectId = '', cwd = '', model = 'ge
               evt.conversation_id ||
               (evt.result && evt.result.conversation_id) ||
               (evt.step_update && evt.step_update.conversation_id);
-            if (newId) {
-              return { ok: true, newConversationId: String(newId) };
+            if (newId) detectedId = String(newId);
+            if (
+              (evt.event === 'step_update' &&
+                evt.step_update &&
+                evt.step_update.step_type === 'user_input' &&
+                evt.step_update.state === 'DONE') ||
+              evt.event === 'result'
+            ) {
+              persisted = true;
             }
           } catch {
             // Incomplete JSON line; keep waiting.
@@ -525,10 +534,16 @@ export function invokeAgyCliFork({ prompt, projectId = '', cwd = '', model = 'ge
       } catch {
         // Ignore transient read errors while child starts.
       }
+      if (detectedId && persisted) {
+        return { ok: true, newConversationId: detectedId };
+      }
       if (child && child.exitCode !== null && child.exitCode !== undefined) {
         break;
       }
       sleepSync(pollMs);
+    }
+    if (detectedId) {
+      return { ok: true, newConversationId: detectedId };
     }
     return { ok: false, error: 'timed out waiting for agy init conversation_id' };
   } catch (err) {
@@ -754,7 +769,7 @@ export function evaluate(payload, options = {}) {
         : ' Seeded with a pointer back to this conversation.';
       return makeTerminate(
         `**Forked to a fresh thread:** [Open handoff thread](conversation://${res.newConversationId})\n\n` +
-          `${countNote.trim()} (0 tokens spent here.)`
+          `${countNote.trim()} (0 tokens spent here. If the link or sidebar hasn't loaded yet, wait a few seconds and refresh.)`
       );
     }
     return makeTerminate(
