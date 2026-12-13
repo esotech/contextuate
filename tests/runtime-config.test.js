@@ -38,6 +38,8 @@ test('ensureUserConfig creates ~/.contextuate/config.json with runtime metadata 
     assert.equal(config.hooks.sessionGuard.stages.PreInvocation, true);
     assert.equal(config.hooks.sessionGuard.stages.PreToolUse, true);
     assert.equal(config.hooks.sessionGuard.settings.modelGuard, true);
+    assert.equal(config.hooks.sessionGuard.settings.staleCacheMode, 'nudge');
+    assert.equal(config.hooks.sessionGuard.settings.contextCeilingMode, 'nudge');
     assert.equal(config.hooks.sessionGuard.settings.staleCacheLargeThreadIdleMinutes, 60);
 
     const onDisk = loadUserConfig(cfgPath);

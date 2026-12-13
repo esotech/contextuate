@@ -6,13 +6,14 @@
  * Reads only the head (1 line, <= 8 KB) and tail (<= 64 KB) of `transcriptPath`
  * before the model API call runs on main-thread Turn 1 (`invocationNum == 1`):
  *
- *   1. Stale Prompt-Cache Hard Stop (overridable):
- *      Stops BEFORE billing when a large thread has sat idle past the implicit
- *      KV-cache survival cliff (default: >= 60m idle @ >= 150k tokens, OR
- *      >= 120m idle @ >= 80k tokens).
- *   2. Context Ceiling Hard Stop (overridable):
- *      Stops BEFORE billing when active context crosses the ceiling band
- *      (default: 250k tokens, then every +100k step if overridden).
+ *   1. Stale Prompt-Cache Guard (default: non-blocking nudge; opt-in `block`):
+ *      Alerts (or stops BEFORE billing in `block` mode) when a large thread has
+ *      sat idle past the implicit KV-cache survival cliff (default: >= 60m idle
+ *      @ >= 150k tokens, OR >= 120m idle @ >= 80k tokens; set any threshold to 0
+ *      to disable that tier).
+ *   2. Context Ceiling Guard (default: non-blocking nudge; opt-in `block`):
+ *      Alerts (or stops BEFORE billing in `block` mode) when active context
+ *      crosses the ceiling band (default: 250k tokens, then every +100k step).
  *   3. Non-Blocking Context Nudge Banner:
  *      Emits a zero-token inline UI banner (`systemMessage: ""`,
  *      `metadata.user_markdown`) once when crossing the nudge threshold
@@ -125,6 +126,16 @@ function resolveBool(envName, cfgVal, fallback) {
   if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
   if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
   if (typeof cfgVal === 'boolean') return cfgVal;
+  return fallback;
+}
+
+function resolveMode(envName, cfgVal, fallback = 'nudge') {
+  const raw = (process.env[envName] || '').trim().toLowerCase();
+  if (raw === 'block' || raw === 'hard-stop' || raw === 'stop') return 'block';
+  if (raw === 'nudge' || raw === 'banner' || raw === 'warn') return 'nudge';
+  const cfgStr = typeof cfgVal === 'string' ? cfgVal.trim().toLowerCase() : '';
+  if (cfgStr === 'block' || cfgStr === 'hard-stop' || cfgStr === 'stop') return 'block';
+  if (cfgStr === 'nudge' || cfgStr === 'banner' || cfgStr === 'warn') return 'nudge';
   return fallback;
 }
 
@@ -321,19 +332,62 @@ function parseForkCommand(userInput) {
   return { matched: false, targetId: '', extraNote: '' };
 }
 
-function recordBlockedPrompt(entry, userInput, stepIdx, reason, transcriptPath = '') {
+function extractAttachments(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const rawLists = [
+    payload.attachments,
+    payload.files,
+    payload.media,
+    payload.images,
+    payload.userAttachments,
+  ];
+  const out = [];
+  for (const list of rawLists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) {
+        out.push(item.trim());
+      } else if (item && typeof item === 'object') {
+        const loc = item.path || item.filePath || item.uri || item.url || '';
+        const name = item.name || item.filename || item.fileName || '';
+        const mime = item.mimeType || item.mime_type || item.contentType || item.type || '';
+        const label = loc || name || mime || 'attachment';
+        const suffix = mime && label !== mime ? ` (${mime})` : '';
+        out.push(`${String(label).trim()}${suffix}`);
+      }
+    }
+  }
+  return [...new Set(out)].slice(0, MAX_BLOCKED_PROMPTS * 2);
+}
+
+function recordBlockedPrompt(entry, userInput, stepIdx, reason, transcriptPath = '', attachments = []) {
   const trimmed = String(userInput || '').trim();
   if (entry.blocked_step !== stepIdx) {
     entry.blocked_step = stepIdx;
     entry.pending_blocked_prompts = [];
+    entry.pending_blocked_attachments = [];
   }
   if (!Array.isArray(entry.pending_blocked_prompts)) {
     entry.pending_blocked_prompts = [];
+  }
+  if (!Array.isArray(entry.pending_blocked_attachments)) {
+    entry.pending_blocked_attachments = [];
   }
   if (trimmed && !entry.pending_blocked_prompts.includes(trimmed)) {
     entry.pending_blocked_prompts.push(trimmed);
     if (entry.pending_blocked_prompts.length > MAX_BLOCKED_PROMPTS) {
       entry.pending_blocked_prompts = entry.pending_blocked_prompts.slice(-MAX_BLOCKED_PROMPTS);
+    }
+  }
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      const clean = String(att || '').trim();
+      if (clean && !entry.pending_blocked_attachments.includes(clean)) {
+        entry.pending_blocked_attachments.push(clean);
+      }
+    }
+    if (entry.pending_blocked_attachments.length > MAX_BLOCKED_PROMPTS * 2) {
+      entry.pending_blocked_attachments = entry.pending_blocked_attachments.slice(-MAX_BLOCKED_PROMPTS * 2);
     }
   }
   if (reason) {
@@ -346,6 +400,7 @@ function recordBlockedPrompt(entry, userInput, stepIdx, reason, transcriptPath =
 
 function clearBlockedPrompts(entry) {
   delete entry.pending_blocked_prompts;
+  delete entry.pending_blocked_attachments;
   delete entry.blocked_reason;
   delete entry.blocked_step;
 }
@@ -372,6 +427,9 @@ function resolveForkTarget(state, targetId) {
 function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
   const shortId = shortConvId(sourceId);
   const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
+  const blockedAttachments = Array.isArray(entry.pending_blocked_attachments)
+    ? entry.pending_blocked_attachments
+    : [];
   const lines = [
     `This fresh thread was forked from previous conversation [${shortId}](conversation://${sourceId}) via \`!fork\`.`,
   ];
@@ -380,7 +438,7 @@ function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
   }
   if (entry.transcript_path) {
     lines.push(
-      `- **Previous transcript:** \`${entry.transcript_path}\` *(inspect only the tail if needed — do not re-read the full log)*`
+      `- **Previous transcript:** \`${entry.transcript_path}\` *(inspect only the tail if needed — including any image/file attachments from the blocked turn — do not re-read the full log)*`
     );
   }
   if (blockedPrompts.length > 0) {
@@ -390,6 +448,12 @@ function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
     );
     for (const msg of blockedPrompts) {
       lines.push(`> ${String(msg).replace(/\r?\n/g, '\n> ')}`);
+    }
+  }
+  if (blockedAttachments.length > 0) {
+    lines.push('', '### Blocked Attachments');
+    for (const att of blockedAttachments) {
+      lines.push(`- ${att}`);
     }
   }
   if (extraNote) {
@@ -512,21 +576,28 @@ export function evaluate(payload, options = {}) {
   }
   if (isDisabled(cfg) || cfg.preInvocationEnabled === false) return {};
 
-  // Only gate at the start of a user turn, never mid-tool-loop.
+  const userInput = payload.lastUserInput || '';
+  const attachments = extractAttachments(payload);
+  const forkCmd = parseForkCommand(userInput);
+
+  // Only gate at the start of a user turn, never mid-tool-loop — except `!fork <id>`
+  // which may arrive queued while Turn 1 is still in flight (guarded against re-injection below).
   const invNum = payload.invocationNum;
+  let isMidTurnLoop = false;
   if (invNum !== undefined && invNum !== null) {
     const parsedInv = Number(invNum);
     if (Number.isFinite(parsedInv) && Math.trunc(parsedInv) > 1) {
-      return {};
+      isMidTurnLoop = true;
     }
   }
+  if (isMidTurnLoop && !forkCmd.matched) {
+    return {};
+  }
 
-  const userInput = payload.lastUserInput || '';
   if (matchesPrefix(userInput, SILENT_BYPASS_PREFIXES)) {
     return {};
   }
   const isForce = matchesPrefix(userInput, FORCE_OVERRIDE_PREFIXES);
-  const forkCmd = parseForkCommand(userInput);
   const hasOrchestrator = ORCHESTRATOR_RE.test(userInput);
   const fanoutCmd = detectFanoutCommand(userInput);
 
@@ -585,6 +656,18 @@ export function evaluate(payload, options = {}) {
       );
     }
 
+    const currentEntry =
+      state[convId] && typeof state[convId] === 'object' && !Array.isArray(state[convId])
+        ? { ...state[convId] }
+        : {};
+    if (isMidTurnLoop && currentEntry.forked_from === resolved.conversationId) {
+      return {};
+    }
+    currentEntry.forked_from = resolved.conversationId;
+    currentEntry.updated_at = nowTs;
+    state[convId] = currentEntry;
+    saveState(statePath, state);
+
     const sysMsg = buildForkResumeSystemMessage({
       sourceId: resolved.conversationId,
       entry: resolved.entry,
@@ -639,24 +722,31 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_fanout_guard !== fanoutKey) {
           entry.pending_fanout_guard = fanoutKey;
-          recordBlockedPrompt(entry, userInput, stepIdx, `Multi-agent fan-out guard (/${fanoutCmd})`, transcriptRaw);
+          recordBlockedPrompt(
+            entry,
+            userInput,
+            stepIdx,
+            `Multi-agent fan-out guard (/${fanoutCmd})`,
+            transcriptRaw,
+            attachments
+          );
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
           const modelNote = activeModel
-            ? ` Current model: \`${activeModel}\`${isHighBurnModel(activeModel) ? ' (high-burn tier!)' : ''}.`
+            ? ` Current model: ${activeModel}${isHighBurnModel(activeModel) ? ' (high-burn tier!)' : ''}.`
             : '';
           return makeTerminate(
-            `Multi-agent quota guard (\`/${fanoutCmd}\`):${modelNote}\n\n` +
-              `Why this is blocked: \`/${fanoutCmd}\` spawns multiple parallel agents that inherit the parent model ` +
+            `Multi-agent quota guard (/${fanoutCmd}):${modelNote}\n\n` +
+              `Why this is blocked: /${fanoutCmd} spawns multiple parallel agents that inherit the parent model ` +
               `and thinking level by default and can run uncapped multi-wave loops (100+ turns per worker). ` +
-              `Running \`/${fanoutCmd}\` on Carbon High or Neon High — or without explicit worker model pinning — ` +
+              `Running /${fanoutCmd} on Carbon High or Neon High — or without explicit worker model pinning — ` +
               `can burn a weekly quota in a single session.\n\n` +
               `Recommended instead:\n` +
-              `- Start on **Gemini 4 Neon (Low or Medium)** and invoke \`/gemini-orchestrator\` (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
-              `- Or explicitly pin worker models (e.g. \`gemini-4-hydrogen-high\`) and wave caps in your prompt.\n\n` +
-              `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
-              `Or resend (or prefix \`!force\`) to proceed anyway.`
+              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
+              `- Or explicitly pin worker models (e.g. gemini-4-hydrogen-high) and wave caps in your prompt.\n\n` +
+              `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
+              `!fork ${shortConvId(convId)}`
           );
         }
       }
@@ -672,20 +762,27 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_model_guard !== activeModel) {
           entry.pending_model_guard = activeModel;
-          recordBlockedPrompt(entry, userInput, stepIdx, `High-burn model guard (${activeModel})`, transcriptRaw);
+          recordBlockedPrompt(
+            entry,
+            userInput,
+            stepIdx,
+            `High-burn model guard (${activeModel})`,
+            transcriptRaw,
+            attachments
+          );
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
           return makeTerminate(
-            `High-burn model guard (\`${activeModel}\` without \`/gemini-orchestrator\`):\n\n` +
-              `Why this is blocked: Running the main thread on **Carbon (High)** bills thinking/output tokens at 5x input ` +
-              `($20/1M output) AND every \`invoke_subagent\`, \`/swarm\`, or \`/teamwork\` worker defaults to \`Model: inherit\` — ` +
+            `High-burn model guard (${activeModel} without /gemini-orchestrator):\n\n` +
+              `Why this is blocked: Running the main thread on Carbon (High) bills thinking/output tokens at 5x input ` +
+              `($20/1M output) AND every invoke_subagent, /swarm, or /teamwork worker defaults to Model: inherit — ` +
               `silently multiplying Carbon (High) across every spawned agent and burning weekly quota at breakneck speed.\n\n` +
               `Recommended instead:\n` +
-              `- Switch the main thread to **Gemini 4 Neon (Low)** or **Neon (Medium)** and use \`/gemini-orchestrator\`.\n` +
-              `- Let the orchestrator delegate a **single bounded** \`Carbon (High)\` planning/audit pass that writes an artifact, then execute on \`Hydrogen\` / \`Neon\`.\n\n` +
-              `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
-              `Or resend (or prefix \`!force\`) to proceed anyway.`
+              `- Switch the main thread to Gemini 4 Neon (Low) or Neon (Medium) and use /gemini-orchestrator.\n` +
+              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Hydrogen / Neon.\n\n` +
+              `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
+              `!fork ${shortConvId(convId)}`
           );
         }
       }
@@ -698,6 +795,12 @@ export function evaluate(payload, options = {}) {
   const idleMin = idleSec / 60;
   const ctx = last.context_tokens;
 
+  const staleCacheMode = resolveMode('SESSION_GUARD_STALE_CACHE_MODE', cfg.staleCacheMode, 'nudge');
+  const contextCeilingMode = resolveMode(
+    'SESSION_GUARD_CONTEXT_CEILING_MODE',
+    cfg.contextCeilingMode,
+    'nudge'
+  );
   const staleMin1 = resolveInt(
     'SESSION_GUARD_STALE_MIN_1',
     cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1,
@@ -770,12 +873,25 @@ export function evaluate(payload, options = {}) {
     return {};
   }
 
-  // 1. Stale prompt-cache hard stop (highest immediate cost impact)
+  // 1. Stale prompt-cache guard (default: non-blocking nudge; opt-in `block` hard-stop)
   const isStale =
-    (idleMin >= staleMin1 && ctx >= staleTok1) ||
-    (idleMin >= staleMin2 && ctx >= staleTok2);
+    (staleMin1 > 0 && staleTok1 > 0 && idleMin >= staleMin1 && ctx >= staleTok1) ||
+    (staleMin2 > 0 && staleTok2 > 0 && idleMin >= staleMin2 && ctx >= staleTok2);
   if (isStale) {
-    if (entry.pending_stale_step === stepIdx) {
+    if (staleCacheMode !== 'block') {
+      if (entry.acked_stale_step !== stepIdx) {
+        entry.acked_stale_step = stepIdx;
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.blocked_reason = `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+        return makeBanner(
+          `> **Stale prompt-cache nudge:** thread idle ${formatDuration(idleSec)} with ` +
+            `${formatTokens(ctx)} tokens (likely cache miss). Consider \`/compact\` or opening a fresh thread and pasting \`!fork ${shortConvId(convId)}\`.`
+        );
+      }
+    } else if (entry.pending_stale_step === stepIdx) {
       // User resent on the same step -> honor 1-shot override
       delete entry.pending_stale_step;
       entry.acked_stale_step = stepIdx;
@@ -783,15 +899,15 @@ export function evaluate(payload, options = {}) {
       state[convId] = entry;
       saveState(statePath, state);
       return {};
-    }
-    if (entry.acked_stale_step !== stepIdx) {
+    } else if (entry.acked_stale_step !== stepIdx) {
       entry.pending_stale_step = stepIdx;
       recordBlockedPrompt(
         entry,
         userInput,
         stepIdx,
         `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`,
-        transcriptRaw
+        transcriptRaw,
+        attachments
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
@@ -799,17 +915,32 @@ export function evaluate(payload, options = {}) {
       return makeTerminate(
         `Stale prompt-cache guard: thread idle ${formatDuration(idleSec)} with ` +
           `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached).\n\n` +
-          `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
-          `Or run \`/compact\`, or resend (or prefix \`!force\`) to continue anyway.`
+          `Run /compact, resend (or prefix !force) to continue anyway, or open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
       );
     }
   }
 
-  // 2. Context ceiling hard stop (with +ceilingStep cooldown after override)
+  // 2. Context ceiling guard (default: non-blocking nudge; opt-in `block` hard-stop, +ceilingStep cooldown)
   if (ceilingTok > 0 && ctx >= ceilingTok) {
     const ackedBand = Math.trunc(Number(entry.acked_ceiling_band) || 0);
     const nextBand = ackedBand < ceilingTok ? ceilingTok : ackedBand + ceilingStep;
     if (ctx >= nextBand) {
+      if (contextCeilingMode !== 'block') {
+        entry.acked_ceiling_band = Math.max(nextBand, ctx);
+        if (nudgeTok > 0) {
+          entry.nudged_band = Math.max(Math.trunc(Number(entry.nudged_band) || 0), nudgeTok);
+        }
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.blocked_reason = `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+        return makeBanner(
+          `> **Context ceiling nudge:** thread reached ${formatTokens(ctx)} tokens ` +
+            `(above ${formatTokens(nextBand)} checkpoint). Consider \`/compact\` or opening a fresh thread and pasting \`!fork ${shortConvId(convId)}\`.`
+        );
+      }
       if (
         entry.pending_ceiling_step === stepIdx &&
         Math.trunc(Number(entry.pending_ceiling_band) || 0) === nextBand
@@ -834,7 +965,8 @@ export function evaluate(payload, options = {}) {
         userInput,
         stepIdx,
         `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`,
-        transcriptRaw
+        transcriptRaw,
+        attachments
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
@@ -842,8 +974,8 @@ export function evaluate(payload, options = {}) {
       return makeTerminate(
         `Context ceiling guard: thread reached ${formatTokens(ctx)} tokens ` +
           `(above ${formatTokens(nextBand)} checkpoint).\n\n` +
-          `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
-          `Or run \`/compact\`, or resend (or prefix \`!force\`) to continue anyway.`
+          `Run /compact, resend (or prefix !force) to continue anyway, or open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
       );
     }
   }
@@ -854,10 +986,13 @@ export function evaluate(payload, options = {}) {
     entry.updated_at = nowTs;
     state[convId] = entry;
     saveState(statePath, state);
+    const ceilingNote =
+      ceilingTok > 0
+        ? ` (${contextCeilingMode === 'block' ? 'hard-stop reminder' : 'next checkpoint'} at ${formatTokens(ceilingTok)})`
+        : '';
     return makeBanner(
       `> **Context nudge (${formatTokens(ctx)} tokens):** ` +
-        `Good checkpoint to write a handoff artifact, run \`/compact\`, or start a fresh thread ` +
-        `(hard-stop reminder at ${formatTokens(ceilingTok)}).`
+        `Good checkpoint to write a handoff artifact, run \`/compact\`, or start a fresh thread${ceilingNote}.`
     );
   }
 
