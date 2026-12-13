@@ -12,6 +12,8 @@ const THINKING_LABEL_RE = /\((low|medium|high|xhigh|max)\)\s*$/i;
 const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]|\r/g;
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
 const MAX_CONFIRM_ENTRIES = 64;
+const LINK_DISPLAY_HINT =
+  'Share the Link (markdownLink) in your reply so the user can jump straight to the session and watch live progress.';
 
 export function parseAgyModelsOutput(rawText) {
   const cleaned = String(rawText || '').replace(ANSI_ESCAPE_RE, '');
@@ -307,6 +309,74 @@ export function displayTitle(conv) {
   return (conv?.annotations?.title || conv?.state?.summary || '(untitled)').trim();
 }
 
+export function formatConversationUrl(conversationId) {
+  const id = String(conversationId || '').trim();
+  return id ? `conversation://${id}` : '';
+}
+
+function escapeMarkdownLinkLabel(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/([[\]])/g, '\\$1');
+}
+
+export function formatConversationLink(conv, fallbackTitle = '') {
+  const id = String(conv?.id || '').trim();
+  if (!id) return '';
+  const rawTitle = (conv?.annotations?.title || fallbackTitle || conv?.state?.summary || id).trim();
+  const label = escapeMarkdownLinkLabel(rawTitle) || id;
+  return `[${label}](${formatConversationUrl(id)})`;
+}
+
+function buildArtifactDir(conversationId, env = process.env) {
+  const appDataDir = (env?.ANTIGRAVITY_APP_DATA_DIR || '').trim();
+  return appDataDir ? path.join(appDataDir, 'brain', conversationId) : `brain/${conversationId}`;
+}
+
+export function buildSessionMetadata({ conversationId = '', projectId = '', title = '', env = process.env } = {}) {
+  const id = String(conversationId || '').trim();
+  const proj = String(projectId || '').trim();
+  if (!id && !proj) return null;
+
+  const meta = {
+    conversationId: id || null,
+    projectId: proj || null,
+  };
+  if (title) meta.title = title;
+  if (id) {
+    meta.url = formatConversationUrl(id);
+    meta.markdownLink = formatConversationLink(
+      { id, annotations: { title: title || `Session ${id.slice(0, 8)}` } },
+      title || `Session ${id.slice(0, 8)}`,
+    );
+    meta.artifactDir = buildArtifactDir(id, env);
+  }
+  return meta;
+}
+
+export function buildProvenanceHeader({
+  verb = 'Spawned from',
+  conversationId = '',
+  projectId = '',
+  title = '',
+  env = process.env,
+} = {}) {
+  const id = String(conversationId || '').trim();
+  if (!id) return '';
+  const details = [];
+  if (title) {
+    details.push(`id: ${id}`);
+  }
+  const proj = String(projectId || '').trim();
+  if (proj) details.push(`project: ${proj}`);
+  details.push(`link: ${formatConversationUrl(id)}`);
+  details.push(`artifacts: ${buildArtifactDir(id, env)}`);
+
+  const subject = title ? `conversation "${title}"` : `conversation ${id}`;
+  return `[${verb} ${subject} (${details.join('; ')})]`;
+}
+
 function updateTimestamp(conv) {
   const raw = conv?.state?.updateTime || conv?.metadata?.createTime || '';
   const ts = Date.parse(raw);
@@ -520,6 +590,7 @@ export function parseConversationArgs(argv) {
     promptFile: '',
     tags: [],
     confirm: '',
+    noProvenance: false,
     group: undefined,
     archived: undefined,
     pinned: undefined,
@@ -630,6 +701,9 @@ export function parseConversationArgs(argv) {
     '--clear-group': () => {
       opts.group = '';
     },
+    '--no-provenance': () => {
+      opts.noProvenance = true;
+    },
   };
 
   const positionals = parseSubcommandFlags(rest, {
@@ -687,17 +761,25 @@ async function handleFind(opts) {
     { storePath: opts.confirmStorePath, now: opts.now },
   );
 
+  const bestLink = formatConversationLink(found.best);
+  const bestUrl = formatConversationUrl(found.best.id);
+  const bestProjectId = found.best.metadata?.projectId || null;
+
   const lines = found.matches.map((m, idx) =>
     formatConversationRow(
       m.conversation,
       idx === 0 ? `(${m.matchType}, confirm: ${tokenInfo.token})` : `(${m.matchType})`,
     ),
   );
+  if (bestLink) lines.push(`Link: ${bestLink}`);
   emitOutput(opts, lines.join('\n'), {
     ok: true,
     query: opts.query,
     directUuid: found.directUuid,
     conversationId: found.best.id,
+    projectId: bestProjectId,
+    url: bestUrl,
+    markdownLink: bestLink,
     confirmToken: tokenInfo.token,
     confirmExpiresAt: new Date(tokenInfo.expiresAt).toISOString(),
     conversation: found.best,
@@ -709,6 +791,9 @@ async function handleFind(opts) {
     query: opts.query,
     directUuid: found.directUuid,
     conversationId: found.best.id,
+    projectId: bestProjectId,
+    url: bestUrl,
+    markdownLink: bestLink,
     confirmToken: tokenInfo.token,
     conversation: found.best,
     matches: found.matches,
@@ -727,10 +812,15 @@ async function handleGet(opts) {
     ? found.best
     : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
 
+  const url = formatConversationUrl(conv.id);
+  const markdownLink = formatConversationLink(conv);
+  const projectId = conv.metadata?.projectId || null;
+
   const text = [
     `ID:         ${conv.id}`,
     `Title:      ${displayTitle(conv)}`,
-    `Project:    ${conv.metadata?.projectId || '(none)'}`,
+    `Link:       ${markdownLink}`,
+    `Project:    ${projectId || '(none)'}`,
     `Run State:  ${conv.state?.runState || 'UNKNOWN'}`,
     `Archived:   ${Boolean(conv.annotations?.archived)}`,
     `Pinned:     ${Boolean(conv.annotations?.pinned)}`,
@@ -738,8 +828,16 @@ async function handleGet(opts) {
     `Updated:    ${conv.state?.updateTime || '(unknown)'}`,
   ].join('\n');
 
-  emitOutput(opts, text, { ok: true, conversation: conv });
-  return { ok: true, conversation: conv };
+  const result = {
+    ok: true,
+    conversationId: conv.id,
+    projectId,
+    url,
+    markdownLink,
+    conversation: conv,
+  };
+  emitOutput(opts, text, result);
+  return result;
 }
 
 function readPromptText(opts) {
@@ -751,6 +849,7 @@ function readPromptText(opts) {
 
 async function handleCreate(opts) {
   const cfg = resolveServiceConfig(opts);
+  const env = opts.env || process.env;
   const projectId = opts.projectId || cfg.currentProjectId;
   const payload = {};
   if (projectId) payload.projectId = projectId;
@@ -764,25 +863,71 @@ async function handleCreate(opts) {
       ? resolveModelSpec(opts.model, opts.thinking, {
           models: opts.models,
           agyBin: opts.agyBin || 'agy',
-          env: opts.env || process.env,
+          env,
           execImpl: opts.execImpl,
         })
       : resolveDefaultModel({
           models: opts.models,
           agyBin: opts.agyBin || 'agy',
-          env: opts.env || process.env,
+          env,
           execImpl: opts.execImpl,
         });
   if (resolvedModel) payload.model = resolvedModel;
   if (opts.tags?.length) payload.tags = opts.tags;
 
-  const promptText = readPromptText(opts);
-  if (promptText) payload.prompt = [{ text: promptText }];
+  let promptText = readPromptText(opts);
+  if (promptText) {
+    if (!opts.noProvenance && cfg.currentConversationId && !promptText.includes(cfg.currentConversationId)) {
+      const provenance = buildProvenanceHeader({
+        verb: 'Spawned from',
+        conversationId: cfg.currentConversationId,
+        projectId: cfg.currentProjectId,
+        env,
+      });
+      if (provenance) {
+        promptText = `${provenance}\n\n${promptText}`;
+      }
+    }
+    payload.prompt = [{ text: promptText }];
+  }
 
   const res = await callConversationService('CreateConversation', payload, opts);
   const conv = res.conversation || res;
-  emitOutput(opts, `Created: ${formatConversationRow(conv)}`, { ok: true, conversation: conv });
-  return { ok: true, conversation: conv };
+  const url = formatConversationUrl(conv.id);
+  const markdownLink = formatConversationLink(conv, opts.title);
+  const effectiveProjectId = conv.metadata?.projectId || projectId || null;
+  const source = buildSessionMetadata({
+    conversationId: cfg.currentConversationId,
+    projectId: cfg.currentProjectId,
+    env,
+  });
+
+  const lines = [
+    `Created: ${formatConversationRow(conv)}`,
+    `Link:    ${markdownLink}`,
+    `Project: ${effectiveProjectId || '(none)'}`,
+  ];
+  if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
+  if (source?.conversationId) {
+    lines.push(
+      `Source:  ${source.conversationId}${source.projectId ? ` (project: ${source.projectId})` : ''}`,
+    );
+  }
+  lines.push(`Tip:     ${LINK_DISPLAY_HINT}`);
+
+  const result = {
+    ok: true,
+    conversationId: conv.id,
+    projectId: effectiveProjectId,
+    model: resolvedModel || null,
+    url,
+    markdownLink,
+    source,
+    hint: LINK_DISPLAY_HINT,
+    conversation: conv,
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
 }
 
 async function handleUpdate(opts, overrides = {}) {
@@ -905,14 +1050,18 @@ async function handleCopy(opts) {
     : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
 
   const targetProjectId = opts.toProjectId || opts.projectId || source.metadata?.projectId || cfg.currentProjectId;
+  const sourceProjectId = source.metadata?.projectId || cfg.currentProjectId || '';
   const title = opts.title || `Copy of ${displayTitle(source)}`;
   const tags = opts.tags?.length ? opts.tags : source.annotations?.tags || source.metadata?.tags || [];
   const customPrompt = readPromptText(opts);
   const env = opts.env || process.env;
-  const appDataDir = (env.ANTIGRAVITY_APP_DATA_DIR || '').trim();
-  const artifactDir = appDataDir ? path.join(appDataDir, 'brain', source.id) : `brain/${source.id}`;
-  const provenanceHeader =
-    `[Copied from conversation "${displayTitle(source)}" (id: ${source.id}; artifacts: ${artifactDir})]`;
+  const provenanceHeader = buildProvenanceHeader({
+    verb: 'Copied from',
+    conversationId: source.id,
+    projectId: sourceProjectId,
+    title: displayTitle(source),
+    env,
+  });
   const promptText = customPrompt
     ? `${provenanceHeader}\n\n${customPrompt}`
     : `${provenanceHeader}\n\nSummary: ${source.state?.summary || '(none)'}`;
@@ -927,13 +1076,13 @@ async function handleCopy(opts) {
       ? resolveModelSpec(opts.model, opts.thinking, {
           models: opts.models,
           agyBin: opts.agyBin || 'agy',
-          env: opts.env || process.env,
+          env,
           execImpl: opts.execImpl,
         })
       : resolveDefaultModel({
           models: opts.models,
           agyBin: opts.agyBin || 'agy',
-          env: opts.env || process.env,
+          env,
           execImpl: opts.execImpl,
         });
   if (resolvedModel) payload.model = resolvedModel;
@@ -941,12 +1090,42 @@ async function handleCopy(opts) {
 
   const res = await callConversationService('CreateConversation', payload, opts);
   const created = res.conversation || res;
-  emitOutput(opts, `Copied ${source.id} -> ${formatConversationRow(created)}`, {
-    ok: true,
-    sourceConversationId: source.id,
-    conversation: created,
+  const url = formatConversationUrl(created.id);
+  const markdownLink = formatConversationLink(created, title);
+  const effectiveProjectId = created.metadata?.projectId || targetProjectId || null;
+  const sourceMeta = buildSessionMetadata({
+    conversationId: source.id,
+    projectId: sourceProjectId,
+    title: displayTitle(source),
+    env,
   });
-  return { ok: true, sourceConversationId: source.id, conversation: created };
+
+  const lines = [
+    `Copied ${source.id} -> ${formatConversationRow(created)}`,
+    `Link:    ${markdownLink}`,
+    `Project: ${effectiveProjectId || '(none)'}`,
+  ];
+  if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
+  lines.push(
+    `Source:  ${sourceMeta.markdownLink}${sourceMeta.projectId ? ` (project: ${sourceMeta.projectId})` : ''}`,
+    `Tip:     ${LINK_DISPLAY_HINT}`,
+  );
+
+  const result = {
+    ok: true,
+    conversationId: created.id,
+    projectId: effectiveProjectId,
+    model: resolvedModel || null,
+    url,
+    markdownLink,
+    sourceConversationId: source.id,
+    sourceProjectId: sourceProjectId || null,
+    source: sourceMeta,
+    hint: LINK_DISPLAY_HINT,
+    conversation: created,
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
 }
 
 async function handleModels(opts) {
@@ -996,7 +1175,7 @@ Subcommands:
   find <query|uuid>   Find by exact UUID or ranked name/summary (--all, --closest, --limit)
                       Issues a 5-minute single-use confirmToken for safe delete
   get <query|uuid>    Find + fetch full conversation metadata and runState
-  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --prompt, --prompt-file)
+  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --prompt, --prompt-file, --no-provenance)
   update <query|uuid> Find + update annotations (--title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group)
   archive <query|id>  Shortcut for: update <query|id> --archive
   unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived
