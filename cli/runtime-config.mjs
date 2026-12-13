@@ -170,7 +170,7 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`intervalMinutes\` (\`1440\`, min \`10\`) — Update-check throttle window (clamped >= 10m).
 - \`hooks.sessionGuard\`
   - \`enabled\` (\`true\`) — Master switch for the Antigravity session guard.
-  - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork\`.
+  - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork <id>\`.
   - \`stages.PreToolUse\` (\`true\`) — Blocks Carbon inheritance/fan-out in \`invoke_subagent\`/\`swarm\` and subagent tampering.
   - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\`.
   - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\`, and Carbon inheritance in \`PreToolUse\`.

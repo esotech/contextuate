@@ -488,14 +488,14 @@ test('config file overrides defaults and tamper guard handles Windows backslash 
   }
 });
 
-test('!fork stacks blocked prompts without losing earlier ones and emits clickable handoff link', () => {
+test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessage in a new thread', () => {
   const fx = makeFixture();
   try {
     writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
 
-    // First blocked message (real task)
+    const sourceId = 'a1b2c3d4-1111-2222-3333-444455556666';
     const base = {
-      conversationId: 'conv-fork-test',
+      conversationId: sourceId,
       transcriptPath: fx.transcript,
       invocationNum: 1,
     };
@@ -504,33 +504,73 @@ test('!fork stacks blocked prompts without losing earlier ones and emits clickab
       { now: fx.now, statePath: fx.statePath }
     );
     assert.equal(stop1.terminationBehavior, 'terminate');
-    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /!fork/);
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /\n\n!fork a1b2c3d4\n\n/);
 
-    // Simulate a second blocked message on a different guard (e.g., /swarm) before !fork
+    // Simulate a second blocked message on a different guard (/swarm)
     const stop2 = evaluate(
       { ...base, lastUserInput: '/swarm wait what?' },
       { now: fx.now + 2, statePath: fx.statePath }
     );
     assert.equal(stop2.terminationBehavior, 'terminate');
 
-    // Now user replies !fork -> both stacked prompts are preserved in the handoff starter prompt
-    let capturedPrompt = '';
-    const forked = evaluate({ ...base, lastUserInput: '!fork' }, {
-      now: fx.now + 5,
-      statePath: fx.statePath,
-      forkConversation: (id, prompt) => {
-        capturedPrompt = prompt;
-        return { ok: true, newConversationId: '11111111-2222-3333-4444-555555555555' };
-      },
-    });
-    assert.equal(forked.terminationBehavior, 'terminate');
-    assert.match(
-      forked.injectSteps[0].errorMessage.userMessage,
-      /conversation:\/\/11111111-2222-3333-4444-555555555555/
+    // Pasting !fork a1b2c3d4 in the SAME thread refuses cleanly at 0 tokens
+    const sameThread = evaluate(
+      { ...base, lastUserInput: '!fork a1b2c3d4' },
+      { now: fx.now + 3, statePath: fx.statePath }
     );
-    assert.match(capturedPrompt, /Fix the remaining readiness test and open the PR/);
-    assert.match(capturedPrompt, /\/swarm wait what\?/);
-    assert.match(capturedPrompt, /conversation:\/\/conv-fork-test/);
+    assert.equal(sameThread.terminationBehavior, 'terminate');
+    assert.match(sameThread.injectSteps[0].errorMessage.userMessage, /already conversation a1b2c3d4/);
+
+    // Pasting !fork a1b2c3d4 in a NEW thread injects handoff systemMessage and lets Turn 1 run
+    const resumed = evaluate(
+      {
+        conversationId: 'ffffffff-0000-1111-2222-333344445555',
+        lastUserInput: '!fork a1b2c3d4 focus on PR #34',
+        invocationNum: 1,
+      },
+      { now: fx.now + 5, statePath: fx.statePath }
+    );
+    assert.equal(resumed.terminationBehavior, undefined);
+    assert.equal(resumed.injectSteps.length, 1);
+    assert.equal(resumed.injectSteps[0].systemMessage.metadata, undefined);
+    const sysMsg = resumed.injectSteps[0].systemMessage.systemMessage;
+    assert.match(sysMsg, /\[a1b2c3d4\]\(conversation:\/\/a1b2c3d4-1111-2222-3333-444455556666\)/);
+    assert.match(sysMsg, /Fix the remaining readiness test and open the PR/);
+    assert.match(sysMsg, /\/swarm wait what\?/);
+    assert.match(sysMsg, /focus on PR #34/);
+    assert.ok(sysMsg.includes(fx.transcript));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('bare !fork registers current thread and prints standalone !fork <shortId> line', () => {
+  const fx = makeFixture();
+  try {
+    const convId = 'deadbeef-1234-5678-9abc-def012345678';
+    const res = evaluate(
+      {
+        conversationId: convId,
+        transcriptPath: fx.transcript,
+        lastUserInput: '!fork',
+        invocationNum: 1,
+      },
+      { now: fx.now, statePath: fx.statePath }
+    );
+    assert.equal(res.terminationBehavior, 'terminate');
+    assert.match(res.injectSteps[0].errorMessage.userMessage, /\n\n!fork deadbeef$/);
+
+    // Unknown ID reports a clear message
+    const missing = evaluate(
+      {
+        conversationId: 'other-conv-id',
+        lastUserInput: '!fork 99999999',
+        invocationNum: 1,
+      },
+      { now: fx.now + 1, statePath: fx.statePath }
+    );
+    assert.equal(missing.terminationBehavior, 'terminate');
+    assert.match(missing.injectSteps[0].errorMessage.userMessage, /No saved handoff state found/);
   } finally {
     fx.cleanup();
   }

@@ -28,7 +28,6 @@
  *   - Fails open (`{}`) on any unexpected error so work is never wedged.
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -297,19 +296,32 @@ function saveState(statePath, state) {
   } catch {}
 }
 
-function stripMatchedPrefix(userInput, prefixes) {
-  const raw = String(userInput || '').trim();
-  const lower = raw.toLowerCase();
-  for (const prefix of prefixes) {
-    if (lower === prefix) return '';
-    if (lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\n`)) {
-      return raw.slice(prefix.length).trim();
-    }
-  }
-  return raw;
+function shortConvId(convId) {
+  return String(convId || '').trim().slice(0, 8) || 'session';
 }
 
-function recordBlockedPrompt(entry, userInput, stepIdx, reason) {
+function parseForkCommand(userInput) {
+  const raw = String(userInput || '').trim();
+  const lower = raw.toLowerCase();
+  for (const prefix of FORK_PREFIXES) {
+    if (lower === prefix) {
+      return { matched: true, targetId: '', extraNote: '' };
+    }
+    if (lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\n`)) {
+      const rest = raw.slice(prefix.length).trim();
+      const match = rest.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+      if (!match) return { matched: true, targetId: '', extraNote: '' };
+      return {
+        matched: true,
+        targetId: match[1].trim(),
+        extraNote: (match[2] || '').trim(),
+      };
+    }
+  }
+  return { matched: false, targetId: '', extraNote: '' };
+}
+
+function recordBlockedPrompt(entry, userInput, stepIdx, reason, transcriptPath = '') {
   const trimmed = String(userInput || '').trim();
   if (entry.blocked_step !== stepIdx) {
     entry.blocked_step = stepIdx;
@@ -327,6 +339,9 @@ function recordBlockedPrompt(entry, userInput, stepIdx, reason) {
   if (reason) {
     entry.blocked_reason = reason;
   }
+  if (transcriptPath) {
+    entry.transcript_path = transcriptPath;
+  }
 }
 
 function clearBlockedPrompts(entry) {
@@ -335,61 +350,56 @@ function clearBlockedPrompts(entry) {
   delete entry.blocked_step;
 }
 
-function buildForkPrompt({ conversationId, transcriptPath, blockedReason, blockedPrompts, extraNote }) {
-  const shortId = String(conversationId || 'previous').slice(0, 8);
-  const lines = [
-    '## Session Handoff (Forked via `!fork`)',
-    `- **Previous conversation:** [${shortId}](conversation://${conversationId})`,
-  ];
-  if (blockedReason) {
-    lines.push(`- **Reason:** ${blockedReason}`);
+function resolveForkTarget(state, targetId) {
+  const needle = String(targetId || '').trim().toLowerCase();
+  if (!needle) return null;
+  if (state[targetId] && typeof state[targetId] === 'object') {
+    return { conversationId: targetId, entry: state[targetId] };
   }
-  if (transcriptPath) {
-    lines.push(
-      `- **Previous transcript:** \`${transcriptPath}\` *(inspect only the tail if needed — do not re-read the full log)*`
-    );
-  }
-
-  const allPrompts = [...(Array.isArray(blockedPrompts) ? blockedPrompts : [])];
-  if (extraNote && !allPrompts.includes(extraNote)) {
-    allPrompts.push(extraNote);
-  }
-  if (allPrompts.length > 0) {
-    lines.push('', '### Resume Task (Previously Blocked Message' + (allPrompts.length > 1 ? 's' : '') + ')');
-    for (const msg of allPrompts) {
-      lines.push(`> ${msg.replace(/\r?\n/g, '\n> ')}`);
+  let best = null;
+  for (const [id, entry] of Object.entries(state)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (id.toLowerCase().startsWith(needle)) {
+      const ts = Number(entry.updated_at) || 0;
+      if (!best || ts > best.ts) {
+        best = { conversationId: id, entry, ts };
+      }
     }
   }
-  return lines.join('\n');
+  return best ? { conversationId: best.conversationId, entry: best.entry } : null;
 }
 
-function invokeForkCli(conversationId, prompt) {
-  const args = [
-    'agy',
-    'conversation',
-    'copy',
-    conversationId,
-    '--model',
-    'neon',
-    '--thinking',
-    'medium',
-    '--prompt',
-    prompt,
-    '--json',
+function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
+  const shortId = shortConvId(sourceId);
+  const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
+  const lines = [
+    `This fresh thread was forked from previous conversation [${shortId}](conversation://${sourceId}) via \`!fork\`.`,
   ];
-  const bins = process.platform === 'win32' ? ['ctxu8.cmd', 'contextuate.cmd', 'ctxu8', 'contextuate'] : ['ctxu8', 'contextuate'];
-  let lastErr = null;
-  for (const bin of bins) {
-    try {
-      const out = execFileSync(bin, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
-      const parsed = JSON.parse(out.trim());
-      const newId = parsed.conversationId || parsed.id || (parsed.conversation && parsed.conversation.id);
-      if (newId) return { ok: true, newConversationId: String(newId) };
-    } catch (err) {
-      lastErr = err;
+  if (entry.blocked_reason) {
+    lines.push(`- **Reason:** ${entry.blocked_reason}`);
+  }
+  if (entry.transcript_path) {
+    lines.push(
+      `- **Previous transcript:** \`${entry.transcript_path}\` *(inspect only the tail if needed — do not re-read the full log)*`
+    );
+  }
+  if (blockedPrompts.length > 0) {
+    lines.push(
+      '',
+      '### Resume Task (Previously Blocked Message' + (blockedPrompts.length > 1 ? 's' : '') + ')'
+    );
+    for (const msg of blockedPrompts) {
+      lines.push(`> ${String(msg).replace(/\r?\n/g, '\n> ')}`);
     }
   }
-  return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'CLI unavailable' };
+  if (extraNote) {
+    lines.push('', '### Additional User Instructions', extraNote);
+  }
+  lines.push(
+    '',
+    `Begin your reply with \`Forked from [${shortId}](conversation://${sourceId})\` and immediately handle the resumed task above.`
+  );
+  return lines.join('\n');
 }
 
 function makeTerminate(message) {
@@ -516,7 +526,7 @@ export function evaluate(payload, options = {}) {
     return {};
   }
   const isForce = matchesPrefix(userInput, FORCE_OVERRIDE_PREFIXES);
-  const isFork = matchesPrefix(userInput, FORK_PREFIXES);
+  const forkCmd = parseForkCommand(userInput);
   const hasOrchestrator = ORCHESTRATOR_RE.test(userInput);
   const fanoutCmd = detectFanoutCommand(userInput);
 
@@ -544,46 +554,51 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
-  // `!fork` / `!handoff`: spin up a fresh handoff thread seeded with stacked blocked prompts (0 LLM tokens).
-  if (isFork) {
+  // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.
+  if (forkCmd.matched) {
     const state = loadState(statePath);
-    const existing = state[convId];
-    const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
-    const extraNote = stripMatchedPrefix(userInput, FORK_PREFIXES);
-    const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
-    const prompt = buildForkPrompt({
-      conversationId: convId,
-      transcriptPath: transcriptRaw,
-      blockedReason: entry.blocked_reason || 'Manual handoff via !fork',
-      blockedPrompts,
-      extraNote,
-    });
-
-    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
-    const res = forkFn(convId, prompt);
-
-    clearBlockedPrompts(entry);
-    delete entry.pending_stale_step;
-    delete entry.pending_ceiling_step;
-    delete entry.pending_model_guard;
-    delete entry.pending_fanout_guard;
-    entry.updated_at = nowTs;
-    state[convId] = entry;
-    saveState(statePath, state);
-
-    if (res && res.ok && res.newConversationId) {
-      const countNote = blockedPrompts.length
-        ? ` Seeded with ${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} and a pointer back to this conversation.`
-        : ' Seeded with a pointer back to this conversation.';
+    if (!forkCmd.targetId) {
+      const existing = state[convId];
+      const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+      if (transcriptRaw) entry.transcript_path = transcriptRaw;
+      if (!entry.blocked_reason) entry.blocked_reason = 'Manual handoff via !fork';
+      entry.updated_at = nowTs;
+      state[convId] = entry;
+      saveState(statePath, state);
       return makeTerminate(
-        `**Forked to a fresh thread:** [Open handoff thread](conversation://${res.newConversationId})\n\n` +
-          `${countNote.trim()} (0 tokens spent here.)`
+        `Saved handoff pointer for this thread. Open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
       );
     }
-    return makeTerminate(
-      `Could not auto-fork via \`ctxu8 agy conversation copy\` (${(res && res.error) || 'unknown error'}).\n\n` +
-        `Start a fresh thread manually on **Gemini 4 Neon (Medium)** and paste:\n\n\`\`\`markdown\n${prompt}\n\`\`\``
-    );
+
+    const resolved = resolveForkTarget(state, forkCmd.targetId);
+    if (!resolved) {
+      return makeTerminate(
+        `No saved handoff state found for "${forkCmd.targetId}". ` +
+          `Run \`!fork\` in the source thread first, then paste the printed \`!fork <id>\` command in a fresh thread.`
+      );
+    }
+    if (resolved.conversationId === convId) {
+      return makeTerminate(
+        `This is already conversation ${shortConvId(convId)}. Open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
+      );
+    }
+
+    const sysMsg = buildForkResumeSystemMessage({
+      sourceId: resolved.conversationId,
+      entry: resolved.entry,
+      extraNote: forkCmd.extraNote,
+    });
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: sysMsg,
+          },
+        },
+      ],
+    };
   }
 
   // Pre-turn model & multi-agent fan-out guards (fire even on Turn 1 before any tokens are billed).
@@ -624,7 +639,7 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_fanout_guard !== fanoutKey) {
           entry.pending_fanout_guard = fanoutKey;
-          recordBlockedPrompt(entry, userInput, stepIdx, `Multi-agent fan-out guard (/${fanoutCmd})`);
+          recordBlockedPrompt(entry, userInput, stepIdx, `Multi-agent fan-out guard (/${fanoutCmd})`, transcriptRaw);
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
@@ -640,7 +655,8 @@ export function evaluate(payload, options = {}) {
               `Recommended instead:\n` +
               `- Start on **Gemini 4 Neon (Low or Medium)** and invoke \`/gemini-orchestrator\` (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
               `- Or explicitly pin worker models (e.g. \`gemini-4-hydrogen-high\`) and wave caps in your prompt.\n\n` +
-              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
+              `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
+              `Or resend (or prefix \`!force\`) to proceed anyway.`
           );
         }
       }
@@ -656,7 +672,7 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_model_guard !== activeModel) {
           entry.pending_model_guard = activeModel;
-          recordBlockedPrompt(entry, userInput, stepIdx, `High-burn model guard (${activeModel})`);
+          recordBlockedPrompt(entry, userInput, stepIdx, `High-burn model guard (${activeModel})`, transcriptRaw);
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
@@ -668,7 +684,8 @@ export function evaluate(payload, options = {}) {
               `Recommended instead:\n` +
               `- Switch the main thread to **Gemini 4 Neon (Low)** or **Neon (Medium)** and use \`/gemini-orchestrator\`.\n` +
               `- Let the orchestrator delegate a **single bounded** \`Carbon (High)\` planning/audit pass that writes an artifact, then execute on \`Hydrogen\` / \`Neon\`.\n\n` +
-              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
+              `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
+              `Or resend (or prefix \`!force\`) to proceed anyway.`
           );
         }
       }
@@ -773,16 +790,17 @@ export function evaluate(payload, options = {}) {
         entry,
         userInput,
         stepIdx,
-        `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`
+        `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`,
+        transcriptRaw
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Stale prompt-cache guard: thread idle ${formatDuration(idleSec)} with ` +
-          `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached). ` +
-          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
-          `or resend (or prefix \`!force\`) to continue anyway.`
+          `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached).\n\n` +
+          `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
+          `Or run \`/compact\`, or resend (or prefix \`!force\`) to continue anyway.`
       );
     }
   }
@@ -815,16 +833,17 @@ export function evaluate(payload, options = {}) {
         entry,
         userInput,
         stepIdx,
-        `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`
+        `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`,
+        transcriptRaw
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Context ceiling guard: thread reached ${formatTokens(ctx)} tokens ` +
-          `(above ${formatTokens(nextBand)} checkpoint). ` +
-          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
-          `or resend (or prefix \`!force\`) to continue anyway.`
+          `(above ${formatTokens(nextBand)} checkpoint).\n\n` +
+          `To continue in a fresh thread, open one and paste:\n\n!fork ${shortConvId(convId)}\n\n` +
+          `Or run \`/compact\`, or resend (or prefix \`!force\`) to continue anyway.`
       );
     }
   }
