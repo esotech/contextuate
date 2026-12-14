@@ -20,7 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
-          registry-url: "https://registry.npmjs.org"
+          # Do not set `registry-url`: actions/setup-node writes `_authToken=${NODE_AUTH_TOKEN}`
+          # with a dummy placeholder that suppresses npm 11's native OIDC Trusted Publishing exchange.
 
       - name: Check SemVer version and tag status
         id: meta
@@ -82,4 +83,6 @@ jobs:
 
       - name: Publish to npm via OIDC Trusted Publishing
         if: steps.meta.outputs.exists == 'false'
-        run: npm publish --provenance --access public
+        run: |
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          npm publish "./${{ steps.pack.outputs.tarball }}" --provenance --access public
