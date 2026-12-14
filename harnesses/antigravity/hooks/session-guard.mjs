@@ -32,6 +32,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
 
 const SILENT_BYPASS_PREFIXES = ['/compact', '/btw', '/handoff'];
@@ -40,10 +41,14 @@ const FORK_PREFIXES = ['!fork', '!handoff'];
 const MAX_BLOCKED_PROMPTS = 5;
 const HEAD_READ_BYTES = 8192;
 const TAIL_READ_WINDOWS = [65536, 262144, 1048576];
+const TRANSCRIPT_SCAN_CHUNK_BYTES = 262144;
+const TRANSCRIPT_SCAN_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_STATE_ENTRIES = 200;
 const SUBAGENT_SENDER_RE =
   /sender=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const ORCHESTRATOR_RE = /(?:^|\s)\/?gemini-orchestrator\b/i;
+const ORCHESTRATOR_NEGATED_RE =
+  /\b(?:without|no|not|never|skip|avoid|don['’]?t)\s+(?:use\s+|using\s+|invoke\s+|invoking\s+)?[`"'(*]*\/?gemini-orchestrator\b[`"')*]*/gi;
+const ORCHESTRATOR_RE = /(?<![\w.:/-])\/?gemini-orchestrator(?![\w/-])/i;
 const FANOUT_CMD_RE = /(?:^|\s)\/(teamwork|swarm)(?=\s|$)/i;
 const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
 const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|xhigh)/i;
@@ -63,6 +68,13 @@ function isHighBurnModel(modelName) {
 function detectFanoutCommand(userInput) {
   const match = FANOUT_CMD_RE.exec(String(userInput || ''));
   return match ? match[1].toLowerCase() : null;
+}
+
+function hasOrchestratorInvocation(text) {
+  const raw = String(text || '');
+  if (!raw || !/gemini-orchestrator/i.test(raw)) return false;
+  const cleaned = raw.replace(ORCHESTRATOR_NEGATED_RE, ' ');
+  return ORCHESTRATOR_RE.test(cleaned);
 }
 
 function defaultStatePath() {
@@ -278,6 +290,90 @@ function readLastPlannerStep(filePath) {
   return null;
 }
 
+function isOrchestratorUserLine(line) {
+  if (!line || !line.includes('"USER_INPUT"') || !/gemini-orchestrator/i.test(line)) {
+    return false;
+  }
+  try {
+    const obj = JSON.parse(line);
+    return Boolean(obj && obj.type === 'USER_INPUT' && hasOrchestratorInvocation(obj.content));
+  } catch {
+    return false;
+  }
+}
+
+function scanTranscriptRangeForOrchestrator(fd, startOffset, endOffset) {
+  const span = Math.max(0, endOffset - startOffset);
+  if (span === 0) return false;
+  const buf = Buffer.allocUnsafe(Math.min(TRANSCRIPT_SCAN_CHUNK_BYTES, span));
+  const decoder = new StringDecoder('utf8');
+  let pos = startOffset;
+  let carry = '';
+  let skipFirstPartial = startOffset > 0;
+
+  while (pos < endOffset) {
+    const toRead = Math.min(buf.length, endOffset - pos);
+    const bytesRead = fs.readSync(fd, buf, 0, toRead, pos);
+    if (bytesRead <= 0) break;
+    pos += bytesRead;
+
+    let text = carry + decoder.write(buf.subarray(0, bytesRead));
+    if (pos >= endOffset) {
+      text += decoder.end();
+    }
+    if (skipFirstPartial) {
+      const firstNl = text.indexOf('\n');
+      if (firstNl < 0) {
+        carry = '';
+        continue;
+      }
+      text = text.slice(firstNl + 1);
+      skipFirstPartial = false;
+    }
+
+    let start = 0;
+    let nl = text.indexOf('\n', start);
+    while (nl >= 0) {
+      const line = text.slice(start, nl).trim();
+      if (isOrchestratorUserLine(line)) return true;
+      start = nl + 1;
+      nl = text.indexOf('\n', start);
+    }
+    carry = text.slice(start);
+  }
+
+  if (!skipFirstPartial && carry.trim() && isOrchestratorUserLine(carry.trim())) {
+    return true;
+  }
+  return false;
+}
+
+function transcriptHasOrchestrator(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0) return false;
+
+    if (stat.size <= TRANSCRIPT_SCAN_MAX_BYTES) {
+      return scanTranscriptRangeForOrchestrator(fd, 0, stat.size);
+    }
+    const half = Math.floor(TRANSCRIPT_SCAN_MAX_BYTES / 2);
+    return (
+      scanTranscriptRangeForOrchestrator(fd, 0, half) ||
+      scanTranscriptRangeForOrchestrator(fd, stat.size - half, stat.size)
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 function loadState(statePath) {
   try {
     const data = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -424,7 +520,7 @@ function resolveForkTarget(state, targetId) {
   return best ? { conversationId: best.conversationId, entry: best.entry } : null;
 }
 
-function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
+function buildForkResumeSystemMessage({ sourceId, entry, extraNote, orchestratorActive = false }) {
   const shortId = shortConvId(sourceId);
   const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
   const blockedAttachments = Array.isArray(entry.pending_blocked_attachments)
@@ -433,6 +529,11 @@ function buildForkResumeSystemMessage({ sourceId, entry, extraNote }) {
   const lines = [
     `This fresh thread was forked from previous conversation [${shortId}](conversation://${sourceId}) via \`!fork\`.`,
   ];
+  if (orchestratorActive) {
+    lines.push(
+      '- **Orchestration mode:** `gemini-orchestrator` was active in the parent thread — continue operating under `gemini-orchestrator`.'
+    );
+  }
   if (entry.blocked_reason) {
     lines.push(`- **Reason:** ${entry.blocked_reason}`);
   }
@@ -598,7 +699,7 @@ export function evaluate(payload, options = {}) {
     return {};
   }
   const isForce = matchesPrefix(userInput, FORCE_OVERRIDE_PREFIXES);
-  const hasOrchestrator = ORCHESTRATOR_RE.test(userInput);
+  const hasOrchestrator = hasOrchestratorInvocation(userInput);
   const fanoutCmd = detectFanoutCommand(userInput);
 
   const transcriptRaw = String(payload.transcriptPath || '').trim();
@@ -632,6 +733,12 @@ export function evaluate(payload, options = {}) {
       const existing = state[convId];
       const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
       if (transcriptRaw) entry.transcript_path = transcriptRaw;
+      if (
+        !entry.orchestrator_active &&
+        (hasOrchestrator || (hasTranscriptFile && transcriptHasOrchestrator(transcriptRaw)))
+      ) {
+        entry.orchestrator_active = true;
+      }
       if (!entry.blocked_reason) entry.blocked_reason = 'Manual handoff via !fork';
       entry.updated_at = nowTs;
       state[convId] = entry;
@@ -663,6 +770,16 @@ export function evaluate(payload, options = {}) {
     if (isMidTurnLoop && currentEntry.forked_from === resolved.conversationId) {
       return {};
     }
+    const sourceOrchestrator =
+      Boolean(resolved.entry.orchestrator_active) ||
+      Boolean(
+        resolved.entry.transcript_path &&
+          fs.existsSync(resolved.entry.transcript_path) &&
+          transcriptHasOrchestrator(resolved.entry.transcript_path)
+      );
+    if (sourceOrchestrator || hasOrchestrator) {
+      currentEntry.orchestrator_active = true;
+    }
     currentEntry.forked_from = resolved.conversationId;
     currentEntry.updated_at = nowTs;
     state[convId] = currentEntry;
@@ -672,6 +789,7 @@ export function evaluate(payload, options = {}) {
       sourceId: resolved.conversationId,
       entry: resolved.entry,
       extraNote: forkCmd.extraNote,
+      orchestratorActive: sourceOrchestrator,
     });
     return {
       injectSteps: [
@@ -684,18 +802,75 @@ export function evaluate(payload, options = {}) {
     };
   }
 
-  // Pre-turn model & multi-agent fan-out guards (fire even on Turn 1 before any tokens are billed).
-  const needsModelGuard =
-    isModelGuardEnabled(cfg) && isCarbonHighModel(activeModel) && !hasOrchestrator;
-  const needsFanoutGuard =
-    isFanoutGuardEnabled(cfg) && Boolean(fanoutCmd) && !hasOrchestrator;
+  // Persist thread-level `gemini-orchestrator` activation so subsequent discussion turns
+  // (or model switches to Carbon / bounded fan-outs within the same orchestrator thread)
+  // never re-trigger the missing-orchestrator guard.
+  if (hasOrchestrator) {
+    const state = loadState(statePath);
+    const existing = state[convId];
+    const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+    if (
+      !entry.orchestrator_active ||
+      entry.pending_model_guard ||
+      entry.pending_fanout_guard ||
+      (transcriptRaw && entry.transcript_path !== transcriptRaw)
+    ) {
+      entry.orchestrator_active = true;
+      delete entry.orchestrator_checked_step;
+      delete entry.pending_model_guard;
+      delete entry.pending_fanout_guard;
+      clearBlockedPrompts(entry);
+      if (transcriptRaw) entry.transcript_path = transcriptRaw;
+      entry.updated_at = nowTs;
+      state[convId] = entry;
+      saveState(statePath, state);
+    }
+  }
 
-  if (needsModelGuard || needsFanoutGuard) {
+  // Pre-turn model & multi-agent fan-out guards (fire even on Turn 1 before any tokens are billed).
+  const candidateModelGuard = isModelGuardEnabled(cfg) && isCarbonHighModel(activeModel);
+  const candidateFanoutGuard = isFanoutGuardEnabled(cfg) && Boolean(fanoutCmd);
+
+  if (!hasOrchestrator && (candidateModelGuard || candidateFanoutGuard)) {
     const state = loadState(statePath);
     const existing = state[convId];
     const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
 
-    if (isForce) {
+    const fanoutKey = fanoutCmd ? `${stepIdx}:${fanoutCmd}` : '';
+    const alreadyAcked =
+      (!candidateModelGuard || entry.acked_model_guard === activeModel) &&
+      (!candidateFanoutGuard || entry.acked_fanout_guard === fanoutKey);
+
+    let orchestratorActive = Boolean(entry.orchestrator_active);
+    if (
+      !orchestratorActive &&
+      !isForce &&
+      !alreadyAcked &&
+      hasTranscriptFile &&
+      (stepIdx < 0 || entry.orchestrator_checked_step !== stepIdx)
+    ) {
+      if (transcriptHasOrchestrator(transcriptRaw)) {
+        orchestratorActive = true;
+        entry.orchestrator_active = true;
+        delete entry.orchestrator_checked_step;
+        delete entry.pending_model_guard;
+        delete entry.pending_fanout_guard;
+        clearBlockedPrompts(entry);
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+      } else if (stepIdx >= 0) {
+        entry.orchestrator_checked_step = stepIdx;
+      }
+    }
+
+    const needsModelGuard = candidateModelGuard && !orchestratorActive;
+    const needsFanoutGuard = candidateFanoutGuard && !orchestratorActive;
+
+    if (!needsModelGuard && !needsFanoutGuard) {
+      if (!last) return {};
+    } else if (isForce) {
       clearBlockedPrompts(entry);
       if (needsModelGuard) {
         delete entry.pending_model_guard;

@@ -174,8 +174,8 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`enabled\` (\`true\`) — Master switch for the Antigravity session guard.
   - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork <id>\`.
   - \`stages.PreToolUse\` (\`true\`) — Blocks Carbon inheritance/fan-out in \`invoke_subagent\`/\`swarm\` and subagent tampering.
-  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\`.
-  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\`, and Carbon inheritance in \`PreToolUse\`.
+  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\` (persisted per thread once \`gemini-orchestrator\` is active).
+  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\` without active \`gemini-orchestrator\`, and Carbon inheritance in \`PreToolUse\`.
   - \`settings.tamperGuard\` (\`true\`) — Block subagents/swarm workers from modifying guard files, config, or running \`contextuate config\`.
   - \`settings.staleCacheMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking banner or hard-stop when prompt cache goes stale.
   - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`) — Set either to \`0\` to disable.

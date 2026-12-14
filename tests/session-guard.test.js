@@ -716,3 +716,238 @@ test('PreToolUse tamper guard blocks subagents from running contextuate config o
   });
   assert.equal(denyUninstall.decision, 'deny');
 });
+
+test('gemini-orchestrator set at start of thread persists across subsequent discussion turns and model switches', () => {
+  const fx = makeFixture();
+  try {
+    // Case 1: Start on Carbon Medium with /gemini-orchestrator -> Turn 2+ discussion & Carbon High switch pass
+    const carbonConv = 'conv-orch-carbon';
+    const carbonTranscript = path.join(fx.root, 'orch-carbon.jsonl');
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: '/gemini-orchestrator Design Vox and Sonus sound packs',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    writeTranscript(carbonTranscript, { stepIdx: 15, createdEpoch: fx.now + 10, inp: 4000, cr: 20000 });
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'I think opt-in toggles per theme in Brand Studio make total sense.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 20, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // Stepping up to Carbon High or running /swarm in the same orchestrator thread also passes
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'What about tenant-level overrides?',
+          invocationNum: 1,
+        },
+        { now: fx.now + 30, statePath: fx.statePath }
+      ),
+      {}
+    );
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: '/swarm audit the three packages with hydrogen workers',
+          invocationNum: 1,
+        },
+        { now: fx.now + 40, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // Case 2: Start on Neon Medium with backticked `gemini-orchestrator`, then switch to Carbon Medium for discussion
+    const neonConv = 'conv-orch-neon-to-carbon';
+    const neonTranscript = path.join(fx.root, 'orch-neon.jsonl');
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: neonConv,
+          transcriptPath: neonTranscript,
+          modelName: 'gemini-4-neon-medium',
+          lastUserInput: '- **Orchestration Skill:** Yes — invoke `gemini-orchestrator` for sidebar redesign',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    writeTranscript(neonTranscript, { stepIdx: 56, createdEpoch: fx.now + 60, inp: 5000, cr: 45000 });
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: neonConv,
+          transcriptPath: neonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'Two small pointers on the left menu descriptors and dropping legacy catalog.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 75, statePath: fx.statePath }
+      ),
+      {}
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('backfills orchestrator state from prior USER_INPUT in existing transcripts without false positives on tool output, paths, or negations', () => {
+  const fx = makeFixture();
+  try {
+    // 1. Existing thread (no prior state entry) with /gemini-orchestrator in step 0 USER_INPUT -> backfills & passes
+    const existingTranscript = path.join(fx.root, 'existing-orch.jsonl');
+    const iso = new Date(fx.now * 1000).toISOString().replace('.000Z', 'Z');
+    fs.writeFileSync(
+      existingTranscript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          content:
+            '<USER_REQUEST>\nCouple of tasks here.\n</USER_REQUEST>\n' +
+            '<SKILL>The user requested you read and use the "gemini-orchestrator" skill. ' +
+            'The path to the skill file is: /home/alice/.gemini/config/skills/gemini-orchestrator/SKILL.md</SKILL>',
+        }),
+        JSON.stringify({
+          step_index: 12,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: iso,
+          model: 'gemini-4-neon-medium',
+          input_tokens: 4000,
+          cache_read_tokens: 25000,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: 'conv-backfill-ok',
+          transcriptPath: existingTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'Let us discuss the RBAC migration tradeoffs.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 30, statePath: fx.statePath }
+      ),
+      {}
+    );
+    const savedState = JSON.parse(fs.readFileSync(fx.statePath, 'utf8'));
+    assert.equal(savedState['conv-backfill-ok'].orchestrator_active, true);
+
+    // 2. Forking an orchestrator thread carries orchestrator_active and handoff note to the new thread
+    const forkPrep = evaluate(
+      {
+        conversationId: 'conv-backfill-ok',
+        transcriptPath: existingTranscript,
+        modelName: 'gemini-4-carbon-medium',
+        lastUserInput: '!fork',
+        invocationNum: 1,
+      },
+      { now: fx.now + 35, statePath: fx.statePath }
+    );
+    assert.equal(forkPrep.terminationBehavior, 'terminate');
+
+    const forkedConv = 'conv-forked-orch';
+    const forkResume = evaluate(
+      {
+        conversationId: forkedConv,
+        modelName: 'gemini-4-carbon-high',
+        lastUserInput: '!fork conv-bac continue discussion',
+        invocationNum: 1,
+      },
+      { now: fx.now + 40, statePath: fx.statePath }
+    );
+    assert.equal(forkResume.terminationBehavior, undefined);
+    assert.match(forkResume.injectSteps[0].systemMessage.systemMessage, /gemini-orchestrator/);
+
+    // Turn 2 in the forked thread on Carbon High passes without re-triggering model guard
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: forkedConv,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'Follow-up architectural question without slash command',
+          invocationNum: 1,
+        },
+        { now: fx.now + 50, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // 3. Transcript containing gemini-orchestrator ONLY in TOOL_OUTPUT, file paths, or negated USER_INPUT still blocks
+    const nonOrchTranscript = path.join(fx.root, 'non-orch.jsonl');
+    fs.writeFileSync(
+      nonOrchTranscript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          content:
+            'Inspect https://example.com/uploads/gemini-orchestrator/SKILL.md — ' +
+            'Orchestration skill: No, do not invoke `gemini-orchestrator` here.',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'GENERIC',
+          content: '/gemini-orchestrator output inside tool grep result',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: iso,
+          model: 'gemini-4-neon-medium',
+          input_tokens: 3000,
+          cache_read_tokens: 10000,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const shouldBlock = evaluate(
+      {
+        conversationId: 'conv-false-pos-check',
+        transcriptPath: nonOrchTranscript,
+        modelName: 'gemini-4-carbon-high',
+        lastUserInput: 'Why did I see High-burn model guard (without /gemini-orchestrator)?',
+        invocationNum: 1,
+      },
+      { now: fx.now + 60, statePath: fx.statePath }
+    );
+    assert.equal(shouldBlock.terminationBehavior, 'terminate');
+    assert.match(shouldBlock.injectSteps[0].errorMessage.userMessage, /High-burn model guard/);
+  } finally {
+    fx.cleanup();
+  }
+});
