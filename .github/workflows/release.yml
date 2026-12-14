@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,12 +21,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
-          # Do not set `registry-url`: actions/setup-node writes `_authToken=${NODE_AUTH_TOKEN}`
-          # with a dummy placeholder that suppresses npm 11's native OIDC Trusted Publishing exchange.
+          # Do not set `registry-url`: keeps `.npmrc` free of dummy `_authToken` placeholders so
+          # failed OIDC exchanges fail cleanly with ENEEDAUTH instead of sending a placeholder token.
 
       - name: Check SemVer version and tag status
         id: meta
         run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "FAIL: Release workflow must run against refs/heads/main (got ${GITHUB_REF})."
+            exit 1
+          fi
+          PKG_NAME="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).name')"
           VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
           if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "FAIL: package.json version ($VERSION) is not strict SemVer X.Y.Z"
@@ -35,14 +41,21 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Tag ${TAG} already exists; skipping release creation."
+            echo "tag_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${TAG} already exists; skipping tag and GitHub release creation."
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "tag_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          PUBLISHED="$(npm view "${PKG_NAME}@${VERSION}" version --registry=https://registry.npmjs.org 2>/dev/null || true)"
+          if [ "$PUBLISHED" = "$VERSION" ]; then
+            echo "npm_published=true" >> "$GITHUB_OUTPUT"
+            echo "${PKG_NAME}@${VERSION} is already published on npm; skipping npm publish."
+          else
+            echo "npm_published=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Verify test suite, budgets, and public-boundary gate
-        if: steps.meta.outputs.exists == 'false'
+        if: steps.meta.outputs.tag_exists == 'false'
         env:
           CONTEXTUATE_BOUNDARY_DENYLIST: ${{ secrets.CONTEXTUATE_BOUNDARY_DENYLIST }}
         run: |
@@ -51,7 +64,7 @@ jobs:
           npm run debt:sweep
 
       - name: Pack release tarball and compute SHA-256 digest
-        if: steps.meta.outputs.exists == 'false'
+        if: steps.meta.outputs.tag_exists == 'false'
         id: pack
         run: |
           TARBALL="$(npm pack --silent | tail -n 1)"
@@ -62,7 +75,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Create and push immutable annotated tag
-        if: steps.meta.outputs.exists == 'false'
+        if: steps.meta.outputs.tag_exists == 'false'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,7 +83,7 @@ jobs:
           git push origin "${{ steps.meta.outputs.tag }}"
 
       - name: Publish verified GitHub Release with artifact provenance
-        if: steps.meta.outputs.exists == 'false'
+        if: steps.meta.outputs.tag_exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -81,8 +94,36 @@ jobs:
             --title "${{ steps.meta.outputs.tag }}" \
             --generate-notes
 
+      - name: Download and verify existing GitHub Release tarball for npm retry
+        if: steps.meta.outputs.tag_exists == 'true' && steps.meta.outputs.npm_published == 'false'
+        id: retry_pack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "FAIL: Tag ${TAG} (${TAG_COMMIT}) does not match HEAD (${HEAD_COMMIT}); refusing to publish mismatched commit."
+            exit 1
+          fi
+          gh release download "${TAG}" --pattern "*.tgz" --pattern "SHA256SUMS.txt" --clobber
+          sha256sum -c SHA256SUMS.txt
+          TARBALL="$(awk 'NR==1 {print $2}' SHA256SUMS.txt)"
+          if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
+            echo "FAIL: Verified tarball not found in SHA256SUMS.txt"
+            exit 1
+          fi
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
       - name: Publish to npm via OIDC Trusted Publishing
-        if: steps.meta.outputs.exists == 'false'
+        if: steps.meta.outputs.npm_published == 'false'
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball || steps.retry_pack.outputs.tarball }}
         run: |
           unset NODE_AUTH_TOKEN NPM_TOKEN
-          npm publish "./${{ steps.pack.outputs.tarball }}" --provenance --access public
+          if [ -z "$TARBALL" ] || [ ! -f "./${TARBALL}" ]; then
+            echo "FAIL: Verified release tarball not found: ${TARBALL}"
+            exit 1
+          fi
+          npm publish "./${TARBALL}" --provenance --access public --loglevel verbose

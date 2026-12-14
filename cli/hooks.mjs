@@ -159,6 +159,9 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
     isDefaultHome,
     nodeInPath,
   });
+  const userConfigOpts = isDefaultHome
+    ? {}
+    : { configPath: path.join(homeDir, '.contextuate', 'config.json') };
   const sourceContent = fs.readFileSync(AGY_SOURCE_SCRIPT, 'utf8');
   const warnings = [];
 
@@ -214,7 +217,7 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
     }
 
     writeJsonPretty(hooksJson, cfg);
-    ensureUserConfig();
+    ensureUserConfig(userConfigOpts);
 
     if (!nodeInPath) {
       warnings.push(
@@ -351,7 +354,7 @@ function handleAntigravity(action, homeDir, { isDefaultHome = false, checkNodePa
 
       if (changed) {
         writeJsonPretty(hooksJson, cfg);
-    ensureUserConfig();
+        ensureUserConfig(userConfigOpts);
       }
     }
     return {

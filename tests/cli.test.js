@@ -423,6 +423,7 @@ test('hooks installs named session-guard group, migrates legacy v3.0.0 entries, 
     assert.equal(inst.ok, true);
     assert.equal(inst.results[0].migratedLegacy, true);
     assert.equal(fs.existsSync(legacyScript), false, 'legacy session-guard.py should be removed');
+    assert.ok(fs.existsSync(path.join(fakeHome, '.contextuate', 'config.json')));
 
     const parsed = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
     // Unrelated top-level group and unrelated hooks entry preserved
