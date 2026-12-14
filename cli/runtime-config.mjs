@@ -20,11 +20,13 @@ export const DEFAULT_SESSION_GUARD_HOOK = Object.freeze({
     modelGuard: true,
     fanoutGuard: true,
     tamperGuard: true,
+    staleCacheMode: 'nudge',
     staleCacheLargeThreadIdleMinutes: 60,
     staleCacheLargeThreadMinTokens: 150_000,
     staleCacheMediumThreadIdleMinutes: 120,
     staleCacheMediumThreadMinTokens: 80_000,
     contextNudgeTokens: 180_000,
+    contextCeilingMode: 'nudge',
     contextCeilingTokens: 250_000,
     contextCeilingStepTokens: 100_000,
   }),
@@ -172,12 +174,15 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`enabled\` (\`true\`) — Master switch for the Antigravity session guard.
   - \`stages.PreInvocation\` (\`true\`) — Turn-1 Carbon guard, \`/teamwork\`/\`/swarm\` guard, stale-cache, context ceiling, \`!fork <id>\`.
   - \`stages.PreToolUse\` (\`true\`) — Blocks Carbon inheritance/fan-out in \`invoke_subagent\`/\`swarm\` and subagent tampering.
-  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\`.
-  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\`, and Carbon inheritance in \`PreToolUse\`.
+  - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\` (persisted per thread once \`gemini-orchestrator\` is active).
+  - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\` without active \`gemini-orchestrator\`, and Carbon inheritance in \`PreToolUse\`.
   - \`settings.tamperGuard\` (\`true\`) — Block subagents/swarm workers from modifying guard files, config, or running \`contextuate config\`.
-  - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`)
-  - \`settings.staleCacheMediumThreadIdleMinutes\` (\`120\`) / \`staleCacheMediumThreadMinTokens\` (\`80000\`)
-  - \`settings.contextNudgeTokens\` (\`180000\`) / \`contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`)
+  - \`settings.staleCacheMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking banner or hard-stop when prompt cache goes stale.
+  - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`) — Set either to \`0\` to disable.
+  - \`settings.staleCacheMediumThreadIdleMinutes\` (\`120\`) / \`staleCacheMediumThreadMinTokens\` (\`80000\`) — Set either to \`0\` to disable.
+  - \`settings.contextNudgeTokens\` (\`180000\`) — Set to \`0\` to disable.
+  - \`settings.contextCeilingMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking checkpoint banner or hard-stop at ceiling bands.
+  - \`settings.contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`) — Set \`contextCeilingTokens\` to \`0\` to disable.
 `;
   try {
     fs.mkdirSync(path.dirname(readmePath), { recursive: true });

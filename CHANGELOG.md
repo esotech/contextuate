@@ -2,6 +2,36 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.2] - 2026-12-14
+
+### Added
+- **Conversation links & bidirectional session provenance (PR `#27`):** `ctxu8 agy conversation` (`create`, `copy`, `get`, `find`) now emits clickable `conversation://` Markdown links, resolved model and project metadata, and source/target session provenance.
+- **Automated npm OIDC Trusted Publishing (PR `#32`, `#33`):** Enabled `npm publish --provenance --access public` via GitHub Actions OIDC (`id-token: write`, zero long-lived npm tokens) in `.github/workflows/release.yml`.
+
+### Changed
+- **Non-blocking `session-guard` stale-cache & ceiling defaults (PR `#38`):** Added `hooks.sessionGuard.settings.staleCacheMode` and `contextCeilingMode` (`"nudge"` | `"block"`, defaulting to zero-token inline UI nudges while keeping `modelGuard`, `fanoutGuard`, and `tamperGuard` as hard-stops).
+- **Zero-subprocess reverse `!fork <id>` handoff (PR `#34`, `#38`):** Replaced subprocess spawning in `!fork` with pure `PreInvocation` `systemMessage` injection (`!fork <shortId>` placed cleanly at the end of guard messages, queued `!fork <id>` support on `invocationNum > 1`, and blocked attachment metadata preservation).
+
+### Fixed
+- **Persistent `gemini-orchestrator` thread state & transcript backfill (PR `#38`):** `session-guard.mjs` now persists `orchestrator_active` per `conversationId` as soon as `gemini-orchestrator` is invoked (including backticked, quoted, and `<SKILL>` forms), lazily backfills orchestrator state from prior `USER_INPUT` lines in existing transcripts without false positives on tool output/paths/negations, and carries orchestrator state across `!fork <id>` so follow-up discussion turns and Neon → Carbon switches never re-trigger missing-orchestrator stops.
+- **Zero-threshold sentinel on stale-cache guards (PR `#38`):** Setting any stale-cache numeric threshold to `0` now cleanly disables that tier instead of triggering every turn.
+- **Windows `cmd.exe`-safe Antigravity hook paths & `execPath` parity (PR `#28`, `#37`):** Probed minimal non-interactive system `PATH`, verified `realpath` parity against `process.execPath`, and emitted `cmd.exe`-safe quoted paths (`call "<node>" "<script>"`) on Windows instead of unexpanded `~/`.
+
+## [3.2.0] - 2026-12-06
+
+### Added
+- **Short CLI alias `ctxu8` & Antigravity conversation CLI (PR `#24`):** Added `ctxu8` bin alias alongside `contextuate`, zero-dep Node 26 ESM `contextuate agy conversation` (`models`, `list`, `find`, `get`, `create`, `update`, `archive`, `unarchive`, two-step `0600` confirmation-nonce `delete`, and surface-safe handoff `copy` via `$ANTIGRAVITY_LS_ADDRESS` `ConversationService`), Antigravity skills (`ctxu8-agy-conversations`, `ctxu8-agy-daemon`), and Session Launch Spec across orchestrator skills.
+- **Detached Antigravity Remote Control CLI (PR `#23`):** Added `contextuate agy restart`, `update`, `status`, and `logs` with detached launchers (`systemd-run --user` on Linux, transient `launchd` LaunchAgent on macOS, detached Node fallback), single-instance lock, and log rotation.
+
+### Changed
+- **Configurable public-boundary denylist (PR `#25`):** Removed hardcoded proprietary/fleet literals from `tests/public-boundary.test.js`, retaining generic leak rules in the public suite and adding optional `CONTEXTUATE_BOUNDARY_DENYLIST` env/secret support in CI and Release workflows.
+- **Explicit non-implemented status for `hooks` (PR `#25`):** `hooks install` and `uninstall` now report `not yet implemented` (non-zero) when targeting `claude`/`codex` explicitly or when zero installable harnesses are detected, while keeping `status`/`check` and mixed Antigravity installs clear.
+
+### Fixed
+- **Preserve custom `.codex/config.toml` tables (PR `#25`):** `link-agents` now merges into a managed `# BEGIN/END contextuate link-agents` section instead of overwriting existing `[mcp_servers.*]` or custom `[features]`/`[agents]` tables.
+- **Stepped `session-guard.mjs` tail read (PR `#25`):** Expanded `readLastPlannerStep()` from a fixed 64 KB EOF slice to stepped backward reads (`64 KB -> 256 KB -> 1 MB`) so oversized trailing transcript entries do not bypass the guard.
+- **Conversation CLI loopback & copy parity (PR `#25`):** Added Win32 `localhost` → `127.0.0.1` loopback normalization, default `AbortSignal.timeout(15000)`, and default model fallback in `handleCopy()` matching `handleCreate()` and `ctxu8-agy-conversations/SKILL.md`.
+
 ## [3.1.0] - 2026-12-05
 
 ### Added

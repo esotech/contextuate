@@ -87,27 +87,44 @@ test('warm small thread passes silently', () => {
   }
 });
 
-test('stale cache 60m @ 150k hard-stops then allows 1-shot resend', () => {
+test('stale cache 60m @ 150k defaults to non-blocking nudge and hard-stops in opt-in block mode', () => {
   const fx = makeFixture();
   try {
     writeTranscript(fx.transcript, { stepIdx: 42, createdEpoch: fx.now - 3900, inp: 5000, cr: 160000 });
-    const res1 = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
+    // Default mode: non-blocking inline banner once per step
+    const nudge1 = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
+    assert.equal(nudge1.terminationBehavior, undefined);
+    assert.equal(nudge1.injectSteps[0].systemMessage.systemMessage, '');
+    assert.match(nudge1.injectSteps[0].systemMessage.metadata.user_markdown, /Stale prompt-cache nudge/);
+
+    // Same step stays quiet after nudge
+    assert.deepEqual(evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath }), {});
+
+    // Opt-in block mode: hard-stops then allows 1-shot resend
+    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    const res1 = evaluate(fx.payload({ conv: 'conv-stale-block' }), { now: fx.now, statePath: fx.statePath });
     assert.equal(res1.terminationBehavior, 'terminate');
     assert.match(res1.injectSteps[0].errorMessage.userMessage, /Stale prompt-cache guard/);
+    assert.match(res1.injectSteps[0].errorMessage.userMessage, /\n\n!fork conv-sta$/);
 
     // Resend on same step overrides cleanly
-    const res2 = evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath });
+    const res2 = evaluate(fx.payload({ conv: 'conv-stale-block' }), { now: fx.now + 5, statePath: fx.statePath });
     assert.deepEqual(res2, {});
   } finally {
     fx.cleanup();
   }
 });
 
-test('stale cache 120m @ 80k hard-stops', () => {
+test('stale cache 120m @ 80k nudges by default and hard-stops in block mode', () => {
   const fx = makeFixture();
   try {
     writeTranscript(fx.transcript, { stepIdx: 20, createdEpoch: fx.now - 7500, inp: 2000, cr: 85000 });
-    const res = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
+    const nudge = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
+    assert.equal(nudge.terminationBehavior, undefined);
+    assert.match(nudge.injectSteps[0].systemMessage.metadata.user_markdown, /Stale prompt-cache nudge/);
+
+    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    const res = evaluate(fx.payload({ conv: 'conv-stale2-block' }), { now: fx.now, statePath: fx.statePath });
     assert.equal(res.terminationBehavior, 'terminate');
   } finally {
     fx.cleanup();
@@ -133,13 +150,34 @@ test('inline banner fires once at 180k with zero model tokens', () => {
   }
 });
 
-test('context ceiling 250k hard-stops then cools down +100k', () => {
+test('context ceiling 250k nudges by default and hard-stops in opt-in block mode with +100k cooldown', () => {
   const fx = makeFixture();
   try {
+    writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 20, inp: 5000, cr: 255000 });
+    const nudge1 = evaluate(fx.payload({ conv: 'conv-ceil-nudge' }), { now: fx.now, statePath: fx.statePath });
+    assert.equal(nudge1.terminationBehavior, undefined);
+    assert.match(nudge1.injectSteps[0].systemMessage.metadata.user_markdown, /Context ceiling nudge/);
+
+    // 290k stays quiet (within +100k cooldown)
+    writeTranscript(fx.transcript, { stepIdx: 85, createdEpoch: fx.now + 10, inp: 5000, cr: 285000 });
+    assert.deepEqual(
+      evaluate(fx.payload({ conv: 'conv-ceil-nudge' }), { now: fx.now + 30, statePath: fx.statePath }),
+      {}
+    );
+
+    // 365k triggers next non-blocking nudge band
+    writeTranscript(fx.transcript, { stepIdx: 95, createdEpoch: fx.now + 40, inp: 5000, cr: 360000 });
+    const nudge2 = evaluate(fx.payload({ conv: 'conv-ceil-nudge' }), { now: fx.now + 60, statePath: fx.statePath });
+    assert.equal(nudge2.terminationBehavior, undefined);
+    assert.match(nudge2.injectSteps[0].systemMessage.metadata.user_markdown, /Context ceiling nudge/);
+
+    // Opt-in block mode
+    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 20, inp: 5000, cr: 255000 });
     const res1 = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
     assert.equal(res1.terminationBehavior, 'terminate');
     assert.match(res1.injectSteps[0].errorMessage.userMessage, /Context ceiling guard/);
+    assert.match(res1.injectSteps[0].errorMessage.userMessage, /\n\n!fork conv-1$/);
 
     // Resend overrides 250k band (anchored at 260k -> next checkpoint 360k)
     const res2 = evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath });
@@ -162,6 +200,7 @@ test('context ceiling 250k hard-stops then cools down +100k', () => {
 test('!force prefix records cooldown for subsequent normal turns', () => {
   const fx = makeFixture();
   try {
+    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 90, createdEpoch: fx.now - 9000, inp: 5000, cr: 340000 });
     // First turn uses !force -> passes AND records stale ack + ceiling cooldown (345k + 100k = 445k)
     assert.deepEqual(
@@ -196,6 +235,7 @@ test('/compact, /btw, and force prefixes always bypass', () => {
 test('post-/compact shrink resets nudge and ceiling bands', () => {
   const fx = makeFixture();
   try {
+    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 20, inp: 5000, cr: 255000 });
     evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
     evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath }); // ack 250k
@@ -216,6 +256,7 @@ test('post-/compact shrink resets nudge and ceiling bands', () => {
 test('skips mid-loop, subagents, and missing transcripts; reads tail of large transcripts', () => {
   const fx = makeFixture();
   try {
+    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 9000, inp: 10000, cr: 300000, padBytes: 120_000 });
     assert.deepEqual(evaluate(fx.payload({ inv: 2 }), { now: fx.now, statePath: fx.statePath }), {});
 
@@ -253,6 +294,7 @@ test('CLI stdin malformed JSON fails open cleanly', () => {
 test('stepped tail read detects PLANNER_RESPONSE buried > 280 KB from EOF behind large trailing entries', () => {
   const fx = makeFixture();
   try {
+    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 90, createdEpoch: fx.now - 9000, inp: 10000, cr: 300000 });
     const trailingLine =
       JSON.stringify({ step_index: 91, type: 'GENERIC', content: 'y'.repeat(1000) }) + '\n';
@@ -488,9 +530,10 @@ test('config file overrides defaults and tamper guard handles Windows backslash 
   }
 });
 
-test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessage in a new thread', () => {
+test('reverse !fork <id> stacks blocked prompts and attachments, ends message with !fork <id>, and injects handoff systemMessage in a new thread', () => {
   const fx = makeFixture();
   try {
+    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
     writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
 
     const sourceId = 'a1b2c3d4-1111-2222-3333-444455556666';
@@ -500,11 +543,15 @@ test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessag
       invocationNum: 1,
     };
     const stop1 = evaluate(
-      { ...base, lastUserInput: 'Fix the remaining readiness test and open the PR' },
+      {
+        ...base,
+        lastUserInput: 'Fix the remaining readiness test and open the PR',
+        attachments: [{ path: '/tmp/screenshot.png', mimeType: 'image/png' }],
+      },
       { now: fx.now, statePath: fx.statePath }
     );
     assert.equal(stop1.terminationBehavior, 'terminate');
-    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /\n\n!fork a1b2c3d4\n\n/);
+    assert.match(stop1.injectSteps[0].errorMessage.userMessage, /\n\n!fork a1b2c3d4$/);
 
     // Simulate a second blocked message on a different guard (/swarm)
     const stop2 = evaluate(
@@ -512,6 +559,7 @@ test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessag
       { now: fx.now + 2, statePath: fx.statePath }
     );
     assert.equal(stop2.terminationBehavior, 'terminate');
+    assert.match(stop2.injectSteps[0].errorMessage.userMessage, /\n\n!fork a1b2c3d4$/);
 
     // Pasting !fork a1b2c3d4 in the SAME thread refuses cleanly at 0 tokens
     const sameThread = evaluate(
@@ -536,9 +584,79 @@ test('reverse !fork <id> stacks blocked prompts and injects handoff systemMessag
     const sysMsg = resumed.injectSteps[0].systemMessage.systemMessage;
     assert.match(sysMsg, /\[a1b2c3d4\]\(conversation:\/\/a1b2c3d4-1111-2222-3333-444455556666\)/);
     assert.match(sysMsg, /Fix the remaining readiness test and open the PR/);
+    assert.match(sysMsg, /### Blocked Attachments/);
+    assert.match(sysMsg, /\/tmp\/screenshot\.png \(image\/png\)/);
     assert.match(sysMsg, /\/swarm wait what\?/);
     assert.match(sysMsg, /focus on PR #34/);
     assert.ok(sysMsg.includes(fx.transcript));
+
+    // Subsequent mid-turn tool-loop step (invocationNum > 1) in the same forked thread does NOT re-inject
+    const midLoop = evaluate(
+      {
+        conversationId: 'ffffffff-0000-1111-2222-333344445555',
+        lastUserInput: '!fork a1b2c3d4 focus on PR #34',
+        invocationNum: 2,
+      },
+      { now: fx.now + 6, statePath: fx.statePath }
+    );
+    assert.deepEqual(midLoop, {});
+
+    // Queued !fork <id> arriving at invocationNum > 1 in a fresh thread still injects ONCE
+    const queuedFork = evaluate(
+      {
+        conversationId: 'eeeeeeee-0000-1111-2222-333344445555',
+        lastUserInput: '!fork a1b2c3d4',
+        invocationNum: 2,
+      },
+      { now: fx.now + 7, statePath: fx.statePath }
+    );
+    assert.equal(queuedFork.injectSteps.length, 1);
+    assert.match(queuedFork.injectSteps[0].systemMessage.systemMessage, /\[a1b2c3d4\]/);
+
+    // Next tool-loop step after queued !fork does NOT re-inject
+    const queuedForkNext = evaluate(
+      {
+        conversationId: 'eeeeeeee-0000-1111-2222-333344445555',
+        lastUserInput: '!fork a1b2c3d4',
+        invocationNum: 3,
+      },
+      { now: fx.now + 8, statePath: fx.statePath }
+    );
+    assert.deepEqual(queuedForkNext, {});
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('setting stale-cache thresholds to 0 disables them cleanly instead of triggering every turn', () => {
+  const fx = makeFixture();
+  try {
+    const cfgPath = path.join(fx.root, 'config.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        hooks: {
+          sessionGuard: {
+            enabled: true,
+            settings: {
+              staleCacheMode: 'block',
+              staleCacheLargeThreadIdleMinutes: 0,
+              staleCacheLargeThreadMinTokens: 0,
+              staleCacheMediumThreadIdleMinutes: 0,
+              staleCacheMediumThreadMinTokens: 0,
+              contextCeilingTokens: 0,
+              contextNudgeTokens: 0,
+            },
+          },
+        },
+      }),
+      'utf8'
+    );
+    writeTranscript(fx.transcript, { stepIdx: 10, createdEpoch: fx.now - 10, inp: 1000, cr: 1000 });
+    assert.deepEqual(
+      evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath, configPath: cfgPath }),
+      {}
+    );
   } finally {
     fx.cleanup();
   }
@@ -597,4 +715,239 @@ test('PreToolUse tamper guard blocks subagents from running contextuate config o
     },
   });
   assert.equal(denyUninstall.decision, 'deny');
+});
+
+test('gemini-orchestrator set at start of thread persists across subsequent discussion turns and model switches', () => {
+  const fx = makeFixture();
+  try {
+    // Case 1: Start on Carbon Medium with /gemini-orchestrator -> Turn 2+ discussion & Carbon High switch pass
+    const carbonConv = 'conv-orch-carbon';
+    const carbonTranscript = path.join(fx.root, 'orch-carbon.jsonl');
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: '/gemini-orchestrator Design Vox and Sonus sound packs',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    writeTranscript(carbonTranscript, { stepIdx: 15, createdEpoch: fx.now + 10, inp: 4000, cr: 20000 });
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'I think opt-in toggles per theme in Brand Studio make total sense.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 20, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // Stepping up to Carbon High or running /swarm in the same orchestrator thread also passes
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'What about tenant-level overrides?',
+          invocationNum: 1,
+        },
+        { now: fx.now + 30, statePath: fx.statePath }
+      ),
+      {}
+    );
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: carbonConv,
+          transcriptPath: carbonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: '/swarm audit the three packages with hydrogen workers',
+          invocationNum: 1,
+        },
+        { now: fx.now + 40, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // Case 2: Start on Neon Medium with backticked `gemini-orchestrator`, then switch to Carbon Medium for discussion
+    const neonConv = 'conv-orch-neon-to-carbon';
+    const neonTranscript = path.join(fx.root, 'orch-neon.jsonl');
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: neonConv,
+          transcriptPath: neonTranscript,
+          modelName: 'gemini-4-neon-medium',
+          lastUserInput: '- **Orchestration Skill:** Yes — invoke `gemini-orchestrator` for sidebar redesign',
+          invocationNum: 1,
+        },
+        { now: fx.now, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    writeTranscript(neonTranscript, { stepIdx: 56, createdEpoch: fx.now + 60, inp: 5000, cr: 45000 });
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: neonConv,
+          transcriptPath: neonTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'Two small pointers on the left menu descriptors and dropping legacy catalog.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 75, statePath: fx.statePath }
+      ),
+      {}
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('backfills orchestrator state from prior USER_INPUT in existing transcripts without false positives on tool output, paths, or negations', () => {
+  const fx = makeFixture();
+  try {
+    // 1. Existing thread (no prior state entry) with /gemini-orchestrator in step 0 USER_INPUT -> backfills & passes
+    const existingTranscript = path.join(fx.root, 'existing-orch.jsonl');
+    const iso = new Date(fx.now * 1000).toISOString().replace('.000Z', 'Z');
+    fs.writeFileSync(
+      existingTranscript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          content:
+            '<USER_REQUEST>\nCouple of tasks here.\n</USER_REQUEST>\n' +
+            '<SKILL>The user requested you read and use the "gemini-orchestrator" skill. ' +
+            'The path to the skill file is: /home/alice/.gemini/config/skills/gemini-orchestrator/SKILL.md</SKILL>',
+        }),
+        JSON.stringify({
+          step_index: 12,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: iso,
+          model: 'gemini-4-neon-medium',
+          input_tokens: 4000,
+          cache_read_tokens: 25000,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: 'conv-backfill-ok',
+          transcriptPath: existingTranscript,
+          modelName: 'gemini-4-carbon-medium',
+          lastUserInput: 'Let us discuss the RBAC migration tradeoffs.',
+          invocationNum: 1,
+        },
+        { now: fx.now + 30, statePath: fx.statePath }
+      ),
+      {}
+    );
+    const savedState = JSON.parse(fs.readFileSync(fx.statePath, 'utf8'));
+    assert.equal(savedState['conv-backfill-ok'].orchestrator_active, true);
+
+    // 2. Forking an orchestrator thread carries orchestrator_active and handoff note to the new thread
+    const forkPrep = evaluate(
+      {
+        conversationId: 'conv-backfill-ok',
+        transcriptPath: existingTranscript,
+        modelName: 'gemini-4-carbon-medium',
+        lastUserInput: '!fork',
+        invocationNum: 1,
+      },
+      { now: fx.now + 35, statePath: fx.statePath }
+    );
+    assert.equal(forkPrep.terminationBehavior, 'terminate');
+
+    const forkedConv = 'conv-forked-orch';
+    const forkResume = evaluate(
+      {
+        conversationId: forkedConv,
+        modelName: 'gemini-4-carbon-high',
+        lastUserInput: '!fork conv-bac continue discussion',
+        invocationNum: 1,
+      },
+      { now: fx.now + 40, statePath: fx.statePath }
+    );
+    assert.equal(forkResume.terminationBehavior, undefined);
+    assert.match(forkResume.injectSteps[0].systemMessage.systemMessage, /gemini-orchestrator/);
+
+    // Turn 2 in the forked thread on Carbon High passes without re-triggering model guard
+    assert.deepEqual(
+      evaluate(
+        {
+          conversationId: forkedConv,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'Follow-up architectural question without slash command',
+          invocationNum: 1,
+        },
+        { now: fx.now + 50, statePath: fx.statePath }
+      ),
+      {}
+    );
+
+    // 3. Transcript containing gemini-orchestrator ONLY in TOOL_OUTPUT, file paths, or negated USER_INPUT still blocks
+    const nonOrchTranscript = path.join(fx.root, 'non-orch.jsonl');
+    fs.writeFileSync(
+      nonOrchTranscript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          content:
+            'Inspect https://example.com/uploads/gemini-orchestrator/SKILL.md — ' +
+            'Orchestration skill: No, do not invoke `gemini-orchestrator` here.',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'GENERIC',
+          content: '/gemini-orchestrator output inside tool grep result',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: iso,
+          model: 'gemini-4-neon-medium',
+          input_tokens: 3000,
+          cache_read_tokens: 10000,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const shouldBlock = evaluate(
+      {
+        conversationId: 'conv-false-pos-check',
+        transcriptPath: nonOrchTranscript,
+        modelName: 'gemini-4-carbon-high',
+        lastUserInput: 'Why did I see High-burn model guard (without /gemini-orchestrator)?',
+        invocationNum: 1,
+      },
+      { now: fx.now + 60, statePath: fx.statePath }
+    );
+    assert.equal(shouldBlock.terminationBehavior, 'terminate');
+    assert.match(shouldBlock.injectSteps[0].errorMessage.userMessage, /High-burn model guard/);
+  } finally {
+    fx.cleanup();
+  }
 });
