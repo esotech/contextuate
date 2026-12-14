@@ -2,6 +2,11 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.3] - 2026-12-14
+
+### Fixed
+- **npm OIDC Trusted Publishing `setup-node` auth placeholder (`.github/workflows/release.yml`):** Removed `registry-url: "https://registry.npmjs.org"` from `actions/setup-node@v4` (which injected `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` with dummy `NODE_AUTH_TOKEN: XXXXX-XXXXX-XXXXX-XXXXX`, suppressing npm 11's OIDC token exchange with `E404`), explicitly unset `NODE_AUTH_TOKEN`/`NPM_TOKEN`, and published the exact packed tarball matching `SHA256SUMS.txt`.
+
 ## [3.2.2] - 2026-12-14
 
 ### Added
