@@ -6,7 +6,10 @@ import path from 'node:path';
 
 import { AGY_SUBCOMMANDS, parseAgyArgs, runAgy } from '../cli/agy.mjs';
 import {
+  buildProvenanceHeader,
   consumeConfirmToken,
+  formatConversationLink,
+  formatConversationUrl,
   isUuid,
   issueConfirmToken,
   normalizeLoopbackAddress,
@@ -370,4 +373,112 @@ test('normalizeLoopbackAddress rewrites localhost on win32 and callConversationS
   });
   assert.equal(calls[0].url, 'http://127.0.0.1:55555/product.v1.ConversationService/ListConversations');
   assert.ok(calls[0].signal instanceof AbortSignal);
+});
+
+test('create, copy, get, and find return clickable conversation:// markdown links, project metadata, and source provenance', async () => {
+  const { fetchImpl, calls } = makeMockService();
+  const env = {
+    ...makeTestEnv(),
+    ANTIGRAVITY_CONVERSATION_ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    ANTIGRAVITY_APP_DATA_DIR: '/tmp/agy-data',
+  };
+  const models = parseAgyModelsOutput(SAMPLE_MODELS_RAW);
+  const confirmStorePath = makeTempStorePath();
+
+  // Markdown link helper escapes brackets in title
+  assert.equal(formatConversationUrl('abc-123'), 'conversation://abc-123');
+  assert.equal(
+    formatConversationLink({ id: 'abc-123', annotations: { title: '[UI] TopBar Fix' } }),
+    '[\\[UI\\] TopBar Fix](conversation://abc-123)',
+  );
+
+  // 1. create with prompt automatically prepends originating session + project provenance
+  const created = await runConversation({
+    ...parseConversationArgs(['create', '--title', 'Follow-up Audit', '--prompt', 'Audit mobile header', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.conversationId, '99999999-9999-4999-8999-000000000001');
+  assert.equal(created.projectId, 'proj-default');
+  assert.equal(created.model, 'gemini-4-neon-medium');
+  assert.equal(created.url, 'conversation://99999999-9999-4999-8999-000000000001');
+  assert.equal(created.markdownLink, '[Follow-up Audit](conversation://99999999-9999-4999-8999-000000000001)');
+  assert.match(created.hint, /markdownLink/i);
+  assert.equal(created.source.conversationId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  assert.equal(created.source.projectId, 'proj-default');
+  assert.equal(created.source.url, 'conversation://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  assert.equal(created.source.artifactDir, '/tmp/agy-data/brain/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+  const promptSent = calls[0].body.prompt[0].text;
+  assert.match(promptSent, /^\[Spawned from conversation aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
+  assert.match(promptSent, /project: proj-default/);
+  assert.match(promptSent, /link: conversation:\/\/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
+  assert.match(promptSent, /artifacts: \/tmp\/agy-data\/brain\/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
+  assert.match(promptSent, /Audit mobile header$/);
+
+  // 2. create with --no-provenance omits provenance header
+  await runConversation({
+    ...parseConversationArgs(['create', '--title', 'Raw Prompt', '--prompt', 'Just do it', '--no-provenance', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.deepEqual(calls[1].body.prompt, [{ text: 'Just do it' }]);
+
+  // 3. create without --prompt leaves conversation idle (no prompt injected)
+  await runConversation({
+    ...parseConversationArgs(['create', '--title', 'Idle Thread', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(calls[2].body.prompt, undefined);
+
+  // 4. get and find return url, markdownLink, and projectId
+  const got = await runConversation({
+    ...parseConversationArgs(['get', '11111111-1111-4111-8111-111111111111', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(got.ok, true);
+  assert.equal(got.projectId, 'proj-a');
+  assert.equal(got.url, 'conversation://11111111-1111-4111-8111-111111111111');
+  assert.equal(got.markdownLink, '[Deploy Pipeline Fix](conversation://11111111-1111-4111-8111-111111111111)');
+
+  const found = await runConversation({
+    ...parseConversationArgs(['find', '11111111-1111-4111-8111-111111111111', '--quiet']),
+    fetchImpl,
+    env,
+    confirmStorePath,
+  });
+  assert.equal(found.projectId, 'proj-a');
+  assert.equal(found.url, 'conversation://11111111-1111-4111-8111-111111111111');
+  assert.equal(found.markdownLink, '[Deploy Pipeline Fix](conversation://11111111-1111-4111-8111-111111111111)');
+
+  // 5. copy returns markdownLink, source metadata, and embeds source project + conversation:// link in prompt
+  const copied = await runConversation({
+    ...parseConversationArgs(['copy', '11111111-1111-4111-8111-111111111111', '--to-project', 'proj-target', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(copied.ok, true);
+  assert.equal(copied.projectId, 'proj-target');
+  assert.equal(copied.model, 'gemini-4-neon-medium');
+  assert.equal(copied.sourceProjectId, 'proj-a');
+  assert.equal(copied.source.conversationId, '11111111-1111-4111-8111-111111111111');
+  assert.equal(copied.source.projectId, 'proj-a');
+  assert.equal(copied.markdownLink, `[Copy of Deploy Pipeline Fix](conversation://${copied.conversationId})`);
+  assert.match(copied.hint, /markdownLink/i);
+  const copyCall = calls.filter((c) => c.method === 'CreateConversation').at(-1);
+  assert.match(copyCall.body.prompt[0].text, /project: proj-a/);
+  assert.match(copyCall.body.prompt[0].text, /link: conversation:\/\/11111111-1111-4111-8111-111111111111/);
+
+  // Direct provenance header formatting check
+  assert.equal(
+    buildProvenanceHeader({ conversationId: 'id-1', projectId: 'proj-1', env: {} }),
+    '[Spawned from conversation id-1 (project: proj-1; link: conversation://id-1; artifacts: brain/id-1)]',
+  );
 });

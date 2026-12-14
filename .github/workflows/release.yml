@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   tag-and-release:
@@ -19,6 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
+          registry-url: "https://registry.npmjs.org"
 
       - name: Check SemVer version and tag status
         id: meta
@@ -77,3 +79,7 @@ jobs:
             --verify-tag \
             --title "${{ steps.meta.outputs.tag }}" \
             --generate-notes
+
+      - name: Publish to npm via OIDC Trusted Publishing
+        if: steps.meta.outputs.exists == 'false'
+        run: npm publish --provenance --access public

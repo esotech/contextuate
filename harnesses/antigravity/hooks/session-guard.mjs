@@ -6,13 +6,14 @@
  * Reads only the head (1 line, <= 8 KB) and tail (<= 64 KB) of `transcriptPath`
  * before the model API call runs on main-thread Turn 1 (`invocationNum == 1`):
  *
- *   1. Stale Prompt-Cache Hard Stop (overridable):
- *      Stops BEFORE billing when a large thread has sat idle past the implicit
- *      KV-cache survival cliff (default: >= 60m idle @ >= 150k tokens, OR
- *      >= 120m idle @ >= 80k tokens).
- *   2. Context Ceiling Hard Stop (overridable):
- *      Stops BEFORE billing when active context crosses the ceiling band
- *      (default: 250k tokens, then every +100k step if overridden).
+ *   1. Stale Prompt-Cache Guard (default: non-blocking nudge; opt-in `block`):
+ *      Alerts (or stops BEFORE billing in `block` mode) when a large thread has
+ *      sat idle past the implicit KV-cache survival cliff (default: >= 60m idle
+ *      @ >= 150k tokens, OR >= 120m idle @ >= 80k tokens; set any threshold to 0
+ *      to disable that tier).
+ *   2. Context Ceiling Guard (default: non-blocking nudge; opt-in `block`):
+ *      Alerts (or stops BEFORE billing in `block` mode) when active context
+ *      crosses the ceiling band (default: 250k tokens, then every +100k step).
  *   3. Non-Blocking Context Nudge Banner:
  *      Emits a zero-token inline UI banner (`systemMessage: ""`,
  *      `metadata.user_markdown`) once when crossing the nudge threshold
@@ -28,10 +29,10 @@
  *   - Fails open (`{}`) on any unexpected error so work is never wedged.
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
 
 const SILENT_BYPASS_PREFIXES = ['/compact', '/btw', '/handoff'];
@@ -40,10 +41,14 @@ const FORK_PREFIXES = ['!fork', '!handoff'];
 const MAX_BLOCKED_PROMPTS = 5;
 const HEAD_READ_BYTES = 8192;
 const TAIL_READ_WINDOWS = [65536, 262144, 1048576];
+const TRANSCRIPT_SCAN_CHUNK_BYTES = 262144;
+const TRANSCRIPT_SCAN_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_STATE_ENTRIES = 200;
 const SUBAGENT_SENDER_RE =
   /sender=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const ORCHESTRATOR_RE = /(?:^|\s)\/?gemini-orchestrator\b/i;
+const ORCHESTRATOR_NEGATED_RE =
+  /\b(?:without|no|not|never|skip|avoid|don['’]?t)\s+(?:use\s+|using\s+|invoke\s+|invoking\s+)?[`"'(*]*\/?gemini-orchestrator\b[`"')*]*/gi;
+const ORCHESTRATOR_RE = /(?<![\w.:/-])\/?gemini-orchestrator(?![\w/-])/i;
 const FANOUT_CMD_RE = /(?:^|\s)\/(teamwork|swarm)(?=\s|$)/i;
 const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
 const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|xhigh)/i;
@@ -63,6 +68,13 @@ function isHighBurnModel(modelName) {
 function detectFanoutCommand(userInput) {
   const match = FANOUT_CMD_RE.exec(String(userInput || ''));
   return match ? match[1].toLowerCase() : null;
+}
+
+function hasOrchestratorInvocation(text) {
+  const raw = String(text || '');
+  if (!raw || !/gemini-orchestrator/i.test(raw)) return false;
+  const cleaned = raw.replace(ORCHESTRATOR_NEGATED_RE, ' ');
+  return ORCHESTRATOR_RE.test(cleaned);
 }
 
 function defaultStatePath() {
@@ -126,6 +138,16 @@ function resolveBool(envName, cfgVal, fallback) {
   if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
   if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
   if (typeof cfgVal === 'boolean') return cfgVal;
+  return fallback;
+}
+
+function resolveMode(envName, cfgVal, fallback = 'nudge') {
+  const raw = (process.env[envName] || '').trim().toLowerCase();
+  if (raw === 'block' || raw === 'hard-stop' || raw === 'stop') return 'block';
+  if (raw === 'nudge' || raw === 'banner' || raw === 'warn') return 'nudge';
+  const cfgStr = typeof cfgVal === 'string' ? cfgVal.trim().toLowerCase() : '';
+  if (cfgStr === 'block' || cfgStr === 'hard-stop' || cfgStr === 'stop') return 'block';
+  if (cfgStr === 'nudge' || cfgStr === 'banner' || cfgStr === 'warn') return 'nudge';
   return fallback;
 }
 
@@ -268,6 +290,90 @@ function readLastPlannerStep(filePath) {
   return null;
 }
 
+function isOrchestratorUserLine(line) {
+  if (!line || !line.includes('"USER_INPUT"') || !/gemini-orchestrator/i.test(line)) {
+    return false;
+  }
+  try {
+    const obj = JSON.parse(line);
+    return Boolean(obj && obj.type === 'USER_INPUT' && hasOrchestratorInvocation(obj.content));
+  } catch {
+    return false;
+  }
+}
+
+function scanTranscriptRangeForOrchestrator(fd, startOffset, endOffset) {
+  const span = Math.max(0, endOffset - startOffset);
+  if (span === 0) return false;
+  const buf = Buffer.allocUnsafe(Math.min(TRANSCRIPT_SCAN_CHUNK_BYTES, span));
+  const decoder = new StringDecoder('utf8');
+  let pos = startOffset;
+  let carry = '';
+  let skipFirstPartial = startOffset > 0;
+
+  while (pos < endOffset) {
+    const toRead = Math.min(buf.length, endOffset - pos);
+    const bytesRead = fs.readSync(fd, buf, 0, toRead, pos);
+    if (bytesRead <= 0) break;
+    pos += bytesRead;
+
+    let text = carry + decoder.write(buf.subarray(0, bytesRead));
+    if (pos >= endOffset) {
+      text += decoder.end();
+    }
+    if (skipFirstPartial) {
+      const firstNl = text.indexOf('\n');
+      if (firstNl < 0) {
+        carry = '';
+        continue;
+      }
+      text = text.slice(firstNl + 1);
+      skipFirstPartial = false;
+    }
+
+    let start = 0;
+    let nl = text.indexOf('\n', start);
+    while (nl >= 0) {
+      const line = text.slice(start, nl).trim();
+      if (isOrchestratorUserLine(line)) return true;
+      start = nl + 1;
+      nl = text.indexOf('\n', start);
+    }
+    carry = text.slice(start);
+  }
+
+  if (!skipFirstPartial && carry.trim() && isOrchestratorUserLine(carry.trim())) {
+    return true;
+  }
+  return false;
+}
+
+function transcriptHasOrchestrator(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0) return false;
+
+    if (stat.size <= TRANSCRIPT_SCAN_MAX_BYTES) {
+      return scanTranscriptRangeForOrchestrator(fd, 0, stat.size);
+    }
+    const half = Math.floor(TRANSCRIPT_SCAN_MAX_BYTES / 2);
+    return (
+      scanTranscriptRangeForOrchestrator(fd, 0, half) ||
+      scanTranscriptRangeForOrchestrator(fd, stat.size - half, stat.size)
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 function loadState(statePath) {
   try {
     const data = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -297,26 +403,71 @@ function saveState(statePath, state) {
   } catch {}
 }
 
-function stripMatchedPrefix(userInput, prefixes) {
-  const raw = String(userInput || '').trim();
-  const lower = raw.toLowerCase();
-  for (const prefix of prefixes) {
-    if (lower === prefix) return '';
-    if (lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\n`)) {
-      return raw.slice(prefix.length).trim();
-    }
-  }
-  return raw;
+function shortConvId(convId) {
+  return String(convId || '').trim().slice(0, 8) || 'session';
 }
 
-function recordBlockedPrompt(entry, userInput, stepIdx, reason) {
+function parseForkCommand(userInput) {
+  const raw = String(userInput || '').trim();
+  const lower = raw.toLowerCase();
+  for (const prefix of FORK_PREFIXES) {
+    if (lower === prefix) {
+      return { matched: true, targetId: '', extraNote: '' };
+    }
+    if (lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\n`)) {
+      const rest = raw.slice(prefix.length).trim();
+      const match = rest.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+      if (!match) return { matched: true, targetId: '', extraNote: '' };
+      return {
+        matched: true,
+        targetId: match[1].trim(),
+        extraNote: (match[2] || '').trim(),
+      };
+    }
+  }
+  return { matched: false, targetId: '', extraNote: '' };
+}
+
+function extractAttachments(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const rawLists = [
+    payload.attachments,
+    payload.files,
+    payload.media,
+    payload.images,
+    payload.userAttachments,
+  ];
+  const out = [];
+  for (const list of rawLists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) {
+        out.push(item.trim());
+      } else if (item && typeof item === 'object') {
+        const loc = item.path || item.filePath || item.uri || item.url || '';
+        const name = item.name || item.filename || item.fileName || '';
+        const mime = item.mimeType || item.mime_type || item.contentType || item.type || '';
+        const label = loc || name || mime || 'attachment';
+        const suffix = mime && label !== mime ? ` (${mime})` : '';
+        out.push(`${String(label).trim()}${suffix}`);
+      }
+    }
+  }
+  return [...new Set(out)].slice(0, MAX_BLOCKED_PROMPTS * 2);
+}
+
+function recordBlockedPrompt(entry, userInput, stepIdx, reason, transcriptPath = '', attachments = []) {
   const trimmed = String(userInput || '').trim();
   if (entry.blocked_step !== stepIdx) {
     entry.blocked_step = stepIdx;
     entry.pending_blocked_prompts = [];
+    entry.pending_blocked_attachments = [];
   }
   if (!Array.isArray(entry.pending_blocked_prompts)) {
     entry.pending_blocked_prompts = [];
+  }
+  if (!Array.isArray(entry.pending_blocked_attachments)) {
+    entry.pending_blocked_attachments = [];
   }
   if (trimmed && !entry.pending_blocked_prompts.includes(trimmed)) {
     entry.pending_blocked_prompts.push(trimmed);
@@ -324,72 +475,96 @@ function recordBlockedPrompt(entry, userInput, stepIdx, reason) {
       entry.pending_blocked_prompts = entry.pending_blocked_prompts.slice(-MAX_BLOCKED_PROMPTS);
     }
   }
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      const clean = String(att || '').trim();
+      if (clean && !entry.pending_blocked_attachments.includes(clean)) {
+        entry.pending_blocked_attachments.push(clean);
+      }
+    }
+    if (entry.pending_blocked_attachments.length > MAX_BLOCKED_PROMPTS * 2) {
+      entry.pending_blocked_attachments = entry.pending_blocked_attachments.slice(-MAX_BLOCKED_PROMPTS * 2);
+    }
+  }
   if (reason) {
     entry.blocked_reason = reason;
+  }
+  if (transcriptPath) {
+    entry.transcript_path = transcriptPath;
   }
 }
 
 function clearBlockedPrompts(entry) {
   delete entry.pending_blocked_prompts;
+  delete entry.pending_blocked_attachments;
   delete entry.blocked_reason;
   delete entry.blocked_step;
 }
 
-function buildForkPrompt({ conversationId, transcriptPath, blockedReason, blockedPrompts, extraNote }) {
-  const shortId = String(conversationId || 'previous').slice(0, 8);
-  const lines = [
-    '## Session Handoff (Forked via `!fork`)',
-    `- **Previous conversation:** [${shortId}](conversation://${conversationId})`,
-  ];
-  if (blockedReason) {
-    lines.push(`- **Reason:** ${blockedReason}`);
+function resolveForkTarget(state, targetId) {
+  const needle = String(targetId || '').trim().toLowerCase();
+  if (!needle) return null;
+  if (state[targetId] && typeof state[targetId] === 'object') {
+    return { conversationId: targetId, entry: state[targetId] };
   }
-  if (transcriptPath) {
-    lines.push(
-      `- **Previous transcript:** \`${transcriptPath}\` *(inspect only the tail if needed — do not re-read the full log)*`
-    );
-  }
-
-  const allPrompts = [...(Array.isArray(blockedPrompts) ? blockedPrompts : [])];
-  if (extraNote && !allPrompts.includes(extraNote)) {
-    allPrompts.push(extraNote);
-  }
-  if (allPrompts.length > 0) {
-    lines.push('', '### Resume Task (Previously Blocked Message' + (allPrompts.length > 1 ? 's' : '') + ')');
-    for (const msg of allPrompts) {
-      lines.push(`> ${msg.replace(/\r?\n/g, '\n> ')}`);
+  let best = null;
+  for (const [id, entry] of Object.entries(state)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (id.toLowerCase().startsWith(needle)) {
+      const ts = Number(entry.updated_at) || 0;
+      if (!best || ts > best.ts) {
+        best = { conversationId: id, entry, ts };
+      }
     }
   }
-  return lines.join('\n');
+  return best ? { conversationId: best.conversationId, entry: best.entry } : null;
 }
 
-function invokeForkCli(conversationId, prompt) {
-  const args = [
-    'agy',
-    'conversation',
-    'copy',
-    conversationId,
-    '--model',
-    'neon',
-    '--thinking',
-    'medium',
-    '--prompt',
-    prompt,
-    '--json',
+function buildForkResumeSystemMessage({ sourceId, entry, extraNote, orchestratorActive = false }) {
+  const shortId = shortConvId(sourceId);
+  const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
+  const blockedAttachments = Array.isArray(entry.pending_blocked_attachments)
+    ? entry.pending_blocked_attachments
+    : [];
+  const lines = [
+    `This fresh thread was forked from previous conversation [${shortId}](conversation://${sourceId}) via \`!fork\`.`,
   ];
-  const bins = process.platform === 'win32' ? ['ctxu8.cmd', 'contextuate.cmd', 'ctxu8', 'contextuate'] : ['ctxu8', 'contextuate'];
-  let lastErr = null;
-  for (const bin of bins) {
-    try {
-      const out = execFileSync(bin, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
-      const parsed = JSON.parse(out.trim());
-      const newId = parsed.conversationId || parsed.id || (parsed.conversation && parsed.conversation.id);
-      if (newId) return { ok: true, newConversationId: String(newId) };
-    } catch (err) {
-      lastErr = err;
+  if (orchestratorActive) {
+    lines.push(
+      '- **Orchestration mode:** `gemini-orchestrator` was active in the parent thread — continue operating under `gemini-orchestrator`.'
+    );
+  }
+  if (entry.blocked_reason) {
+    lines.push(`- **Reason:** ${entry.blocked_reason}`);
+  }
+  if (entry.transcript_path) {
+    lines.push(
+      `- **Previous transcript:** \`${entry.transcript_path}\` *(inspect only the tail if needed — including any image/file attachments from the blocked turn — do not re-read the full log)*`
+    );
+  }
+  if (blockedPrompts.length > 0) {
+    lines.push(
+      '',
+      '### Resume Task (Previously Blocked Message' + (blockedPrompts.length > 1 ? 's' : '') + ')'
+    );
+    for (const msg of blockedPrompts) {
+      lines.push(`> ${String(msg).replace(/\r?\n/g, '\n> ')}`);
     }
   }
-  return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'CLI unavailable' };
+  if (blockedAttachments.length > 0) {
+    lines.push('', '### Blocked Attachments');
+    for (const att of blockedAttachments) {
+      lines.push(`- ${att}`);
+    }
+  }
+  if (extraNote) {
+    lines.push('', '### Additional User Instructions', extraNote);
+  }
+  lines.push(
+    '',
+    `Begin your reply with \`Forked from [${shortId}](conversation://${sourceId})\` and immediately handle the resumed task above.`
+  );
+  return lines.join('\n');
 }
 
 function makeTerminate(message) {
@@ -502,22 +677,29 @@ export function evaluate(payload, options = {}) {
   }
   if (isDisabled(cfg) || cfg.preInvocationEnabled === false) return {};
 
-  // Only gate at the start of a user turn, never mid-tool-loop.
+  const userInput = payload.lastUserInput || '';
+  const attachments = extractAttachments(payload);
+  const forkCmd = parseForkCommand(userInput);
+
+  // Only gate at the start of a user turn, never mid-tool-loop — except `!fork <id>`
+  // which may arrive queued while Turn 1 is still in flight (guarded against re-injection below).
   const invNum = payload.invocationNum;
+  let isMidTurnLoop = false;
   if (invNum !== undefined && invNum !== null) {
     const parsedInv = Number(invNum);
     if (Number.isFinite(parsedInv) && Math.trunc(parsedInv) > 1) {
-      return {};
+      isMidTurnLoop = true;
     }
   }
+  if (isMidTurnLoop && !forkCmd.matched) {
+    return {};
+  }
 
-  const userInput = payload.lastUserInput || '';
   if (matchesPrefix(userInput, SILENT_BYPASS_PREFIXES)) {
     return {};
   }
   const isForce = matchesPrefix(userInput, FORCE_OVERRIDE_PREFIXES);
-  const isFork = matchesPrefix(userInput, FORK_PREFIXES);
-  const hasOrchestrator = ORCHESTRATOR_RE.test(userInput);
+  const hasOrchestrator = hasOrchestratorInvocation(userInput);
   const fanoutCmd = detectFanoutCommand(userInput);
 
   const transcriptRaw = String(payload.transcriptPath || '').trim();
@@ -544,60 +726,151 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
-  // `!fork` / `!handoff`: spin up a fresh handoff thread seeded with stacked blocked prompts (0 LLM tokens).
-  if (isFork) {
+  // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.
+  if (forkCmd.matched) {
+    const state = loadState(statePath);
+    if (!forkCmd.targetId) {
+      const existing = state[convId];
+      const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+      if (transcriptRaw) entry.transcript_path = transcriptRaw;
+      if (
+        !entry.orchestrator_active &&
+        (hasOrchestrator || (hasTranscriptFile && transcriptHasOrchestrator(transcriptRaw)))
+      ) {
+        entry.orchestrator_active = true;
+      }
+      if (!entry.blocked_reason) entry.blocked_reason = 'Manual handoff via !fork';
+      entry.updated_at = nowTs;
+      state[convId] = entry;
+      saveState(statePath, state);
+      return makeTerminate(
+        `Saved handoff pointer for this thread. Open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
+      );
+    }
+
+    const resolved = resolveForkTarget(state, forkCmd.targetId);
+    if (!resolved) {
+      return makeTerminate(
+        `No saved handoff state found for "${forkCmd.targetId}". ` +
+          `Run \`!fork\` in the source thread first, then paste the printed \`!fork <id>\` command in a fresh thread.`
+      );
+    }
+    if (resolved.conversationId === convId) {
+      return makeTerminate(
+        `This is already conversation ${shortConvId(convId)}. Open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
+      );
+    }
+
+    const currentEntry =
+      state[convId] && typeof state[convId] === 'object' && !Array.isArray(state[convId])
+        ? { ...state[convId] }
+        : {};
+    if (isMidTurnLoop && currentEntry.forked_from === resolved.conversationId) {
+      return {};
+    }
+    const sourceOrchestrator =
+      Boolean(resolved.entry.orchestrator_active) ||
+      Boolean(
+        resolved.entry.transcript_path &&
+          fs.existsSync(resolved.entry.transcript_path) &&
+          transcriptHasOrchestrator(resolved.entry.transcript_path)
+      );
+    if (sourceOrchestrator || hasOrchestrator) {
+      currentEntry.orchestrator_active = true;
+    }
+    currentEntry.forked_from = resolved.conversationId;
+    currentEntry.updated_at = nowTs;
+    state[convId] = currentEntry;
+    saveState(statePath, state);
+
+    const sysMsg = buildForkResumeSystemMessage({
+      sourceId: resolved.conversationId,
+      entry: resolved.entry,
+      extraNote: forkCmd.extraNote,
+      orchestratorActive: sourceOrchestrator,
+    });
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: sysMsg,
+          },
+        },
+      ],
+    };
+  }
+
+  // Persist thread-level `gemini-orchestrator` activation so subsequent discussion turns
+  // (or model switches to Carbon / bounded fan-outs within the same orchestrator thread)
+  // never re-trigger the missing-orchestrator guard.
+  if (hasOrchestrator) {
     const state = loadState(statePath);
     const existing = state[convId];
     const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
-    const extraNote = stripMatchedPrefix(userInput, FORK_PREFIXES);
-    const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
-    const prompt = buildForkPrompt({
-      conversationId: convId,
-      transcriptPath: transcriptRaw,
-      blockedReason: entry.blocked_reason || 'Manual handoff via !fork',
-      blockedPrompts,
-      extraNote,
-    });
-
-    const forkFn = options.forkConversation || ((id, p) => invokeForkCli(id, p));
-    const res = forkFn(convId, prompt);
-
-    clearBlockedPrompts(entry);
-    delete entry.pending_stale_step;
-    delete entry.pending_ceiling_step;
-    delete entry.pending_model_guard;
-    delete entry.pending_fanout_guard;
-    entry.updated_at = nowTs;
-    state[convId] = entry;
-    saveState(statePath, state);
-
-    if (res && res.ok && res.newConversationId) {
-      const countNote = blockedPrompts.length
-        ? ` Seeded with ${blockedPrompts.length} previously blocked message${blockedPrompts.length > 1 ? 's' : ''} and a pointer back to this conversation.`
-        : ' Seeded with a pointer back to this conversation.';
-      return makeTerminate(
-        `**Forked to a fresh thread:** [Open handoff thread](conversation://${res.newConversationId})\n\n` +
-          `${countNote.trim()} (0 tokens spent here.)`
-      );
+    if (
+      !entry.orchestrator_active ||
+      entry.pending_model_guard ||
+      entry.pending_fanout_guard ||
+      (transcriptRaw && entry.transcript_path !== transcriptRaw)
+    ) {
+      entry.orchestrator_active = true;
+      delete entry.orchestrator_checked_step;
+      delete entry.pending_model_guard;
+      delete entry.pending_fanout_guard;
+      clearBlockedPrompts(entry);
+      if (transcriptRaw) entry.transcript_path = transcriptRaw;
+      entry.updated_at = nowTs;
+      state[convId] = entry;
+      saveState(statePath, state);
     }
-    return makeTerminate(
-      `Could not auto-fork via \`ctxu8 agy conversation copy\` (${(res && res.error) || 'unknown error'}).\n\n` +
-        `Start a fresh thread manually on **Gemini 4 Neon (Medium)** and paste:\n\n\`\`\`markdown\n${prompt}\n\`\`\``
-    );
   }
 
   // Pre-turn model & multi-agent fan-out guards (fire even on Turn 1 before any tokens are billed).
-  const needsModelGuard =
-    isModelGuardEnabled(cfg) && isCarbonHighModel(activeModel) && !hasOrchestrator;
-  const needsFanoutGuard =
-    isFanoutGuardEnabled(cfg) && Boolean(fanoutCmd) && !hasOrchestrator;
+  const candidateModelGuard = isModelGuardEnabled(cfg) && isCarbonHighModel(activeModel);
+  const candidateFanoutGuard = isFanoutGuardEnabled(cfg) && Boolean(fanoutCmd);
 
-  if (needsModelGuard || needsFanoutGuard) {
+  if (!hasOrchestrator && (candidateModelGuard || candidateFanoutGuard)) {
     const state = loadState(statePath);
     const existing = state[convId];
     const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
 
-    if (isForce) {
+    const fanoutKey = fanoutCmd ? `${stepIdx}:${fanoutCmd}` : '';
+    const alreadyAcked =
+      (!candidateModelGuard || entry.acked_model_guard === activeModel) &&
+      (!candidateFanoutGuard || entry.acked_fanout_guard === fanoutKey);
+
+    let orchestratorActive = Boolean(entry.orchestrator_active);
+    if (
+      !orchestratorActive &&
+      !isForce &&
+      !alreadyAcked &&
+      hasTranscriptFile &&
+      (stepIdx < 0 || entry.orchestrator_checked_step !== stepIdx)
+    ) {
+      if (transcriptHasOrchestrator(transcriptRaw)) {
+        orchestratorActive = true;
+        entry.orchestrator_active = true;
+        delete entry.orchestrator_checked_step;
+        delete entry.pending_model_guard;
+        delete entry.pending_fanout_guard;
+        clearBlockedPrompts(entry);
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+      } else if (stepIdx >= 0) {
+        entry.orchestrator_checked_step = stepIdx;
+      }
+    }
+
+    const needsModelGuard = candidateModelGuard && !orchestratorActive;
+    const needsFanoutGuard = candidateFanoutGuard && !orchestratorActive;
+
+    if (!needsModelGuard && !needsFanoutGuard) {
+      if (!last) return {};
+    } else if (isForce) {
       clearBlockedPrompts(entry);
       if (needsModelGuard) {
         delete entry.pending_model_guard;
@@ -624,23 +897,31 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_fanout_guard !== fanoutKey) {
           entry.pending_fanout_guard = fanoutKey;
-          recordBlockedPrompt(entry, userInput, stepIdx, `Multi-agent fan-out guard (/${fanoutCmd})`);
+          recordBlockedPrompt(
+            entry,
+            userInput,
+            stepIdx,
+            `Multi-agent fan-out guard (/${fanoutCmd})`,
+            transcriptRaw,
+            attachments
+          );
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
           const modelNote = activeModel
-            ? ` Current model: \`${activeModel}\`${isHighBurnModel(activeModel) ? ' (high-burn tier!)' : ''}.`
+            ? ` Current model: ${activeModel}${isHighBurnModel(activeModel) ? ' (high-burn tier!)' : ''}.`
             : '';
           return makeTerminate(
-            `Multi-agent quota guard (\`/${fanoutCmd}\`):${modelNote}\n\n` +
-              `Why this is blocked: \`/${fanoutCmd}\` spawns multiple parallel agents that inherit the parent model ` +
+            `Multi-agent quota guard (/${fanoutCmd}):${modelNote}\n\n` +
+              `Why this is blocked: /${fanoutCmd} spawns multiple parallel agents that inherit the parent model ` +
               `and thinking level by default and can run uncapped multi-wave loops (100+ turns per worker). ` +
-              `Running \`/${fanoutCmd}\` on Carbon High or Neon High — or without explicit worker model pinning — ` +
+              `Running /${fanoutCmd} on Carbon High or Neon High — or without explicit worker model pinning — ` +
               `can burn a weekly quota in a single session.\n\n` +
               `Recommended instead:\n` +
-              `- Start on **Gemini 4 Neon (Low or Medium)** and invoke \`/gemini-orchestrator\` (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
-              `- Or explicitly pin worker models (e.g. \`gemini-4-hydrogen-high\`) and wave caps in your prompt.\n\n` +
-              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
+              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
+              `- Or explicitly pin worker models (e.g. gemini-4-hydrogen-high) and wave caps in your prompt.\n\n` +
+              `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
+              `!fork ${shortConvId(convId)}`
           );
         }
       }
@@ -656,19 +937,27 @@ export function evaluate(payload, options = {}) {
           saveState(statePath, state);
         } else if (entry.acked_model_guard !== activeModel) {
           entry.pending_model_guard = activeModel;
-          recordBlockedPrompt(entry, userInput, stepIdx, `High-burn model guard (${activeModel})`);
+          recordBlockedPrompt(
+            entry,
+            userInput,
+            stepIdx,
+            `High-burn model guard (${activeModel})`,
+            transcriptRaw,
+            attachments
+          );
           entry.updated_at = nowTs;
           state[convId] = entry;
           saveState(statePath, state);
           return makeTerminate(
-            `High-burn model guard (\`${activeModel}\` without \`/gemini-orchestrator\`):\n\n` +
-              `Why this is blocked: Running the main thread on **Carbon (High)** bills thinking/output tokens at 5x input ` +
-              `($20/1M output) AND every \`invoke_subagent\`, \`/swarm\`, or \`/teamwork\` worker defaults to \`Model: inherit\` — ` +
+            `High-burn model guard (${activeModel} without /gemini-orchestrator):\n\n` +
+              `Why this is blocked: Running the main thread on Carbon (High) bills thinking/output tokens at 5x input ` +
+              `($20/1M output) AND every invoke_subagent, /swarm, or /teamwork worker defaults to Model: inherit — ` +
               `silently multiplying Carbon (High) across every spawned agent and burning weekly quota at breakneck speed.\n\n` +
               `Recommended instead:\n` +
-              `- Switch the main thread to **Gemini 4 Neon (Low)** or **Neon (Medium)** and use \`/gemini-orchestrator\`.\n` +
-              `- Let the orchestrator delegate a **single bounded** \`Carbon (High)\` planning/audit pass that writes an artifact, then execute on \`Hydrogen\` / \`Neon\`.\n\n` +
-              `Options: reply \`!fork\` to open a fresh Neon Medium thread with your prompt, or prefix \`!force\` (or resend) to proceed anyway.`
+              `- Switch the main thread to Gemini 4 Neon (Low) or Neon (Medium) and use /gemini-orchestrator.\n` +
+              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Hydrogen / Neon.\n\n` +
+              `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
+              `!fork ${shortConvId(convId)}`
           );
         }
       }
@@ -681,6 +970,12 @@ export function evaluate(payload, options = {}) {
   const idleMin = idleSec / 60;
   const ctx = last.context_tokens;
 
+  const staleCacheMode = resolveMode('SESSION_GUARD_STALE_CACHE_MODE', cfg.staleCacheMode, 'nudge');
+  const contextCeilingMode = resolveMode(
+    'SESSION_GUARD_CONTEXT_CEILING_MODE',
+    cfg.contextCeilingMode,
+    'nudge'
+  );
   const staleMin1 = resolveInt(
     'SESSION_GUARD_STALE_MIN_1',
     cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1,
@@ -753,12 +1048,25 @@ export function evaluate(payload, options = {}) {
     return {};
   }
 
-  // 1. Stale prompt-cache hard stop (highest immediate cost impact)
+  // 1. Stale prompt-cache guard (default: non-blocking nudge; opt-in `block` hard-stop)
   const isStale =
-    (idleMin >= staleMin1 && ctx >= staleTok1) ||
-    (idleMin >= staleMin2 && ctx >= staleTok2);
+    (staleMin1 > 0 && staleTok1 > 0 && idleMin >= staleMin1 && ctx >= staleTok1) ||
+    (staleMin2 > 0 && staleTok2 > 0 && idleMin >= staleMin2 && ctx >= staleTok2);
   if (isStale) {
-    if (entry.pending_stale_step === stepIdx) {
+    if (staleCacheMode !== 'block') {
+      if (entry.acked_stale_step !== stepIdx) {
+        entry.acked_stale_step = stepIdx;
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.blocked_reason = `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+        return makeBanner(
+          `> **Stale prompt-cache nudge:** thread idle ${formatDuration(idleSec)} with ` +
+            `${formatTokens(ctx)} tokens (likely cache miss). Consider \`/compact\` or opening a fresh thread and pasting \`!fork ${shortConvId(convId)}\`.`
+        );
+      }
+    } else if (entry.pending_stale_step === stepIdx) {
       // User resent on the same step -> honor 1-shot override
       delete entry.pending_stale_step;
       entry.acked_stale_step = stepIdx;
@@ -766,32 +1074,48 @@ export function evaluate(payload, options = {}) {
       state[convId] = entry;
       saveState(statePath, state);
       return {};
-    }
-    if (entry.acked_stale_step !== stepIdx) {
+    } else if (entry.acked_stale_step !== stepIdx) {
       entry.pending_stale_step = stepIdx;
       recordBlockedPrompt(
         entry,
         userInput,
         stepIdx,
-        `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`
+        `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`,
+        transcriptRaw,
+        attachments
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Stale prompt-cache guard: thread idle ${formatDuration(idleSec)} with ` +
-          `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached). ` +
-          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
-          `or resend (or prefix \`!force\`) to continue anyway.`
+          `${formatTokens(ctx)} tokens (likely cache miss — would re-read full context uncached).\n\n` +
+          `Run /compact, resend (or prefix !force) to continue anyway, or open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
       );
     }
   }
 
-  // 2. Context ceiling hard stop (with +ceilingStep cooldown after override)
+  // 2. Context ceiling guard (default: non-blocking nudge; opt-in `block` hard-stop, +ceilingStep cooldown)
   if (ceilingTok > 0 && ctx >= ceilingTok) {
     const ackedBand = Math.trunc(Number(entry.acked_ceiling_band) || 0);
     const nextBand = ackedBand < ceilingTok ? ceilingTok : ackedBand + ceilingStep;
     if (ctx >= nextBand) {
+      if (contextCeilingMode !== 'block') {
+        entry.acked_ceiling_band = Math.max(nextBand, ctx);
+        if (nudgeTok > 0) {
+          entry.nudged_band = Math.max(Math.trunc(Number(entry.nudged_band) || 0), nudgeTok);
+        }
+        if (transcriptRaw) entry.transcript_path = transcriptRaw;
+        entry.blocked_reason = `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+        return makeBanner(
+          `> **Context ceiling nudge:** thread reached ${formatTokens(ctx)} tokens ` +
+            `(above ${formatTokens(nextBand)} checkpoint). Consider \`/compact\` or opening a fresh thread and pasting \`!fork ${shortConvId(convId)}\`.`
+        );
+      }
       if (
         entry.pending_ceiling_step === stepIdx &&
         Math.trunc(Number(entry.pending_ceiling_band) || 0) === nextBand
@@ -815,16 +1139,18 @@ export function evaluate(payload, options = {}) {
         entry,
         userInput,
         stepIdx,
-        `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`
+        `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`,
+        transcriptRaw,
+        attachments
       );
       entry.updated_at = nowTs;
       state[convId] = entry;
       saveState(statePath, state);
       return makeTerminate(
         `Context ceiling guard: thread reached ${formatTokens(ctx)} tokens ` +
-          `(above ${formatTokens(nextBand)} checkpoint). ` +
-          `Reply \`!fork\` to open a fresh handoff thread with your message, run \`/compact\`, ` +
-          `or resend (or prefix \`!force\`) to continue anyway.`
+          `(above ${formatTokens(nextBand)} checkpoint).\n\n` +
+          `Run /compact, resend (or prefix !force) to continue anyway, or open a fresh thread and paste:\n\n` +
+          `!fork ${shortConvId(convId)}`
       );
     }
   }
@@ -835,10 +1161,13 @@ export function evaluate(payload, options = {}) {
     entry.updated_at = nowTs;
     state[convId] = entry;
     saveState(statePath, state);
+    const ceilingNote =
+      ceilingTok > 0
+        ? ` (${contextCeilingMode === 'block' ? 'hard-stop reminder' : 'next checkpoint'} at ${formatTokens(ceilingTok)})`
+        : '';
     return makeBanner(
       `> **Context nudge (${formatTokens(ctx)} tokens):** ` +
-        `Good checkpoint to write a handoff artifact, run \`/compact\`, or start a fresh thread ` +
-        `(hard-stop reminder at ${formatTokens(ceilingTok)}).`
+        `Good checkpoint to write a handoff artifact, run \`/compact\`, or start a fresh thread${ceilingNote}.`
     );
   }
 
