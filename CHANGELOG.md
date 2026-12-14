@@ -2,6 +2,21 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.2] - 2026-12-14
+
+### Added
+- **Conversation links & bidirectional session provenance (PR `#27`):** `ctxu8 agy conversation` (`create`, `copy`, `get`, `find`) now emits clickable `conversation://` Markdown links, resolved model and project metadata, and source/target session provenance.
+- **Automated npm OIDC Trusted Publishing (PR `#32`, `#33`):** Enabled `npm publish --provenance --access public` via GitHub Actions OIDC (`id-token: write`, zero long-lived npm tokens) in `.github/workflows/release.yml`.
+
+### Changed
+- **Non-blocking `session-guard` stale-cache & ceiling defaults (PR `#38`):** Added `hooks.sessionGuard.settings.staleCacheMode` and `contextCeilingMode` (`"nudge"` | `"block"`, defaulting to zero-token inline UI nudges while keeping `modelGuard`, `fanoutGuard`, and `tamperGuard` as hard-stops).
+- **Zero-subprocess reverse `!fork <id>` handoff (PR `#34`, `#38`):** Replaced subprocess spawning in `!fork` with pure `PreInvocation` `systemMessage` injection (`!fork <shortId>` placed cleanly at the end of guard messages, queued `!fork <id>` support on `invocationNum > 1`, and blocked attachment metadata preservation).
+
+### Fixed
+- **Persistent `gemini-orchestrator` thread state & transcript backfill (PR `#38`):** `session-guard.mjs` now persists `orchestrator_active` per `conversationId` as soon as `gemini-orchestrator` is invoked (including backticked, quoted, and `<SKILL>` forms), lazily backfills orchestrator state from prior `USER_INPUT` lines in existing transcripts without false positives on tool output/paths/negations, and carries orchestrator state across `!fork <id>` so follow-up discussion turns and Neon → Carbon switches never re-trigger missing-orchestrator stops.
+- **Zero-threshold sentinel on stale-cache guards (PR `#38`):** Setting any stale-cache numeric threshold to `0` now cleanly disables that tier instead of triggering every turn.
+- **Windows `cmd.exe`-safe Antigravity hook paths & `execPath` parity (PR `#28`, `#37`):** Probed minimal non-interactive system `PATH`, verified `realpath` parity against `process.execPath`, and emitted `cmd.exe`-safe quoted paths (`call "<node>" "<script>"`) on Windows instead of unexpanded `~/`.
+
 ## [3.2.0] - 2026-12-06
 
 ### Added
