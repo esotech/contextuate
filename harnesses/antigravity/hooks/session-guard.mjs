@@ -1057,7 +1057,6 @@ export function evaluate(payload, options = {}) {
       if (entry.acked_stale_step !== stepIdx) {
         entry.acked_stale_step = stepIdx;
         if (transcriptRaw) entry.transcript_path = transcriptRaw;
-        entry.blocked_reason = `Stale prompt-cache (idle ${formatDuration(idleSec)} @ ${formatTokens(ctx)} tokens)`;
         entry.updated_at = nowTs;
         state[convId] = entry;
         saveState(statePath, state);
@@ -1107,7 +1106,6 @@ export function evaluate(payload, options = {}) {
           entry.nudged_band = Math.max(Math.trunc(Number(entry.nudged_band) || 0), nudgeTok);
         }
         if (transcriptRaw) entry.transcript_path = transcriptRaw;
-        entry.blocked_reason = `Context ceiling (${formatTokens(ctx)} tokens, above ${formatTokens(nextBand)})`;
         entry.updated_at = nowTs;
         state[convId] = entry;
         saveState(statePath, state);

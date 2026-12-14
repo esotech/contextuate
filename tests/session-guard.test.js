@@ -15,18 +15,23 @@ function makeFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-guard-'));
   const transcript = path.join(root, 'transcript.jsonl');
   const statePath = path.join(root, 'state.json');
+  const configPath = path.join(root, 'missing-config.json');
   const now = 1_800_000_000;
+  const prevContextuateCfg = process.env.CONTEXTUATE_CONFIG_PATH;
 
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('SESSION_GUARD_')) {
       delete process.env[key];
     }
   }
+  process.env.SESSION_GUARD_CONFIG_PATH = configPath;
+  process.env.CONTEXTUATE_CONFIG_PATH = configPath;
 
   return {
     root,
     transcript,
     statePath,
+    configPath,
     now,
     payload({ inv = 1, userInput = 'next step', conv = 'conv-1', transcriptPath = transcript } = {}) {
       return {
@@ -38,6 +43,12 @@ function makeFixture() {
       };
     },
     cleanup() {
+      delete process.env.SESSION_GUARD_CONFIG_PATH;
+      if (prevContextuateCfg === undefined) {
+        delete process.env.CONTEXTUATE_CONFIG_PATH;
+      } else {
+        process.env.CONTEXTUATE_CONFIG_PATH = prevContextuateCfg;
+      }
       fs.rmSync(root, { recursive: true, force: true });
     },
   };
@@ -410,84 +421,94 @@ test('subagents on Carbon High are never blocked by model or fan-out guards', ()
 });
 
 test('PreToolUse blocks Carbon inheritance/fan-out while allowing a single bounded Carbon worker', () => {
-  // Carbon parent + invoke_subagent(inherit) -> deny
-  const denyInherit = evaluate({
-    hookEventName: 'PreToolUse',
-    modelName: 'gemini-4-carbon-high',
-    toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Worker', Prompt: 'work' } },
-  });
-  assert.equal(denyInherit.decision, 'deny');
-  assert.match(denyInherit.reason, /silently inherits Carbon/);
+  const fx = makeFixture();
+  try {
+    // Carbon parent + invoke_subagent(inherit) -> deny
+    const denyInherit = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-carbon-high',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Worker', Prompt: 'work' } },
+    });
+    assert.equal(denyInherit.decision, 'deny');
+    assert.match(denyInherit.reason, /silently inherits Carbon/);
 
-  // Carbon parent + invoke_subagent(flash) -> allow
-  const allowFlash = evaluate({
-    hookEventName: 'PreToolUse',
-    modelName: 'gemini-4-carbon-high',
-    toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Role: 'Seek', Prompt: 'find' } },
-  });
-  assert.equal(allowFlash.decision, 'allow');
+    // Carbon parent + invoke_subagent(flash) -> allow
+    const allowFlash = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-carbon-high',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Role: 'Seek', Prompt: 'find' } },
+    });
+    assert.equal(allowFlash.decision, 'allow');
 
-  // Neon parent + explicit Carbon swarm worker -> deny
-  const denyExplicitCarbon = evaluate({
-    hookEventName: 'PreToolUse',
-    modelName: 'gemini-4-neon-low',
-    toolCall: { name: 'swarm', args: { action: 'add', name: 'arch', model: 'gemini-4-carbon-high', brief: 'plan' } },
-  });
-  assert.equal(denyExplicitCarbon.decision, 'deny');
-  assert.match(denyExplicitCarbon.reason, /blocked for swarm workers/);
+    // Neon parent + explicit Carbon swarm worker -> deny
+    const denyExplicitCarbon = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-neon-low',
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'arch', model: 'gemini-4-carbon-high', brief: 'plan' } },
+    });
+    assert.equal(denyExplicitCarbon.decision, 'deny');
+    assert.match(denyExplicitCarbon.reason, /blocked for swarm workers/);
 
-  // Neon parent + explicit Hydrogen swarm worker -> allow
-  const allowHydrogenSwarm = evaluate({
-    hookEventName: 'PreToolUse',
-    modelName: 'gemini-4-neon-low',
-    toolCall: { name: 'swarm', args: { action: 'add', name: 'ref', model: 'gemini-4-hydrogen-high', brief: 'refactor' } },
-  });
-  assert.equal(allowHydrogenSwarm.decision, 'allow');
+    // Neon parent + explicit Hydrogen swarm worker -> allow
+    const allowHydrogenSwarm = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-neon-low',
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'ref', model: 'gemini-4-hydrogen-high', brief: 'refactor' } },
+    });
+    assert.equal(allowHydrogenSwarm.decision, 'allow');
 
-  // Carbon parent + swarm add without explicit model (or "inherit") -> deny
-  const denyCarbonSwarmInherit = evaluate({
-    hookEventName: 'PreToolUse',
-    modelName: 'gemini-4-carbon-high',
-    toolCall: { name: 'swarm', args: { action: 'add', name: 'worker', brief: 'edit' } },
-  });
-  assert.equal(denyCarbonSwarmInherit.decision, 'deny');
-  assert.match(denyCarbonSwarmInherit.reason, /silently inherit Carbon/);
+    // Carbon parent + swarm add without explicit model (or "inherit") -> deny
+    const denyCarbonSwarmInherit = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-carbon-high',
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'worker', brief: 'edit' } },
+    });
+    assert.equal(denyCarbonSwarmInherit.decision, 'deny');
+    assert.match(denyCarbonSwarmInherit.reason, /silently inherit Carbon/);
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('PreToolUse tamper guard blocks subagents from modifying installed session-guard files while allowing main thread', () => {
-  // Subagent editing installed session-guard.mjs -> deny
-  const denyEdit = evaluate({
-    hookEventName: 'PreToolUse',
-    isSubagent: true,
-    toolCall: {
-      name: 'edit_file',
-      args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
-    },
-  });
-  assert.equal(denyEdit.decision, 'deny');
-  assert.match(denyEdit.reason, /Tamper guard/);
+  const fx = makeFixture();
+  try {
+    // Subagent editing installed session-guard.mjs -> deny
+    const denyEdit = evaluate({
+      hookEventName: 'PreToolUse',
+      isSubagent: true,
+      toolCall: {
+        name: 'edit_file',
+        args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
+      },
+    });
+    assert.equal(denyEdit.decision, 'deny');
+    assert.match(denyEdit.reason, /Tamper guard/);
 
-  // Subagent running shell command targeting hooks.json -> deny
-  const denyCmd = evaluate({
-    hookEventName: 'PreToolUse',
-    isSubagent: true,
-    toolCall: {
-      name: 'run_command',
-      args: { CommandLine: 'rm -f ~/.gemini/config/hooks.json' },
-    },
-  });
-  assert.equal(denyCmd.decision, 'deny');
+    // Subagent running shell command targeting hooks.json -> deny
+    const denyCmd = evaluate({
+      hookEventName: 'PreToolUse',
+      isSubagent: true,
+      toolCall: {
+        name: 'run_command',
+        args: { CommandLine: 'rm -f ~/.gemini/config/hooks.json' },
+      },
+    });
+    assert.equal(denyCmd.decision, 'deny');
 
-  // Main thread editing installed session-guard.mjs -> allow
-  const allowMain = evaluate({
-    hookEventName: 'PreToolUse',
-    isSubagent: false,
-    toolCall: {
-      name: 'edit_file',
-      args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
-    },
-  });
-  assert.equal(allowMain.decision, 'allow');
+    // Main thread editing installed session-guard.mjs -> allow
+    const allowMain = evaluate({
+      hookEventName: 'PreToolUse',
+      isSubagent: false,
+      toolCall: {
+        name: 'edit_file',
+        args: { Path: '/home/alice/.gemini/config/scripts/session-guard.mjs' },
+      },
+    });
+    assert.equal(allowMain.decision, 'allow');
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('config file overrides defaults and tamper guard handles Windows backslash paths', () => {
@@ -947,6 +968,67 @@ test('backfills orchestrator state from prior USER_INPUT in existing transcripts
     );
     assert.equal(shouldBlock.terminationBehavior, 'terminate');
     assert.match(shouldBlock.injectSteps[0].errorMessage.userMessage, /High-burn model guard/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('non-blocking stale-cache and context-ceiling nudges save transcript_path without polluting blocked_reason', () => {
+  const fx = makeFixture();
+  try {
+    const staleConv = '11112222-0000-0000-0000-000000000001';
+    writeTranscript(fx.transcript, { stepIdx: 42, createdEpoch: fx.now - 3900, inp: 5000, cr: 160000 });
+    const staleNudge = evaluate(fx.payload({ conv: staleConv }), { now: fx.now, statePath: fx.statePath });
+    assert.equal(staleNudge.terminationBehavior, undefined);
+    assert.match(staleNudge.injectSteps[0].systemMessage.metadata.user_markdown, /Stale prompt-cache nudge/);
+
+    let savedState = JSON.parse(fs.readFileSync(fx.statePath, 'utf8'));
+    assert.equal(savedState[staleConv].transcript_path, fx.transcript);
+    assert.equal(savedState[staleConv].blocked_reason, undefined);
+
+    // Immediate !fork <shortId> in a fresh thread resolves the transcript cleanly without a stale nudge reason
+    const immediateFork = evaluate(
+      {
+        conversationId: '22223333-0000-0000-0000-000000000002',
+        lastUserInput: '!fork 11112222',
+        invocationNum: 1,
+      },
+      { now: fx.now + 5, statePath: fx.statePath }
+    );
+    const immediateMsg = immediateFork.injectSteps[0].systemMessage.systemMessage;
+    assert.ok(immediateMsg.includes(fx.transcript));
+    assert.doesNotMatch(immediateMsg, /- \*\*Reason:\*\*/);
+
+    // Next turn crosses context ceiling in default nudge mode -> still no blocked_reason
+    writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now + 10, inp: 5000, cr: 255000 });
+    const ceilNudge = evaluate(fx.payload({ conv: staleConv }), { now: fx.now + 20, statePath: fx.statePath });
+    assert.equal(ceilNudge.terminationBehavior, undefined);
+    assert.match(ceilNudge.injectSteps[0].systemMessage.metadata.user_markdown, /Context ceiling nudge/);
+
+    savedState = JSON.parse(fs.readFileSync(fx.statePath, 'utf8'));
+    assert.equal(savedState[staleConv].transcript_path, fx.transcript);
+    assert.equal(savedState[staleConv].blocked_reason, undefined);
+
+    // Bare !fork on a subsequent turn records Manual handoff via !fork (not the earlier nudge text)
+    const manualFork = evaluate(
+      fx.payload({ conv: staleConv, userInput: '!fork' }),
+      { now: fx.now + 30, statePath: fx.statePath }
+    );
+    assert.equal(manualFork.terminationBehavior, 'terminate');
+    savedState = JSON.parse(fs.readFileSync(fx.statePath, 'utf8'));
+    assert.equal(savedState[staleConv].blocked_reason, 'Manual handoff via !fork');
+
+    const resumed = evaluate(
+      {
+        conversationId: '33334444-0000-0000-0000-000000000003',
+        lastUserInput: '!fork 11112222',
+        invocationNum: 1,
+      },
+      { now: fx.now + 35, statePath: fx.statePath }
+    );
+    const resumedMsg = resumed.injectSteps[0].systemMessage.systemMessage;
+    assert.match(resumedMsg, /- \*\*Reason:\*\* Manual handoff via !fork/);
+    assert.doesNotMatch(resumedMsg, /Stale prompt-cache|Context ceiling/);
   } finally {
     fx.cleanup();
   }

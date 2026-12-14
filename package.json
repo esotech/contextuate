@@ -7,8 +7,8 @@
     "node": ">=26.0.0"
   },
   "bin": {
-    "contextuate": "./cli/contextuate.mjs",
-    "ctxu8": "./cli/contextuate.mjs"
+    "contextuate": "cli/contextuate.mjs",
+    "ctxu8": "cli/contextuate.mjs"
   },
   "exports": {
     "./cli/link-agents": "./cli/link-agents.mjs",
