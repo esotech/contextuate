@@ -29,6 +29,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "postinstall": "node -e \"import('./cli/runtime-config.mjs').then((m) => m.ensureUserConfig()).catch(() => {})\"",
     "test": "node --test tests/*.test.js",
     "test:boundary": "node --test tests/public-boundary.test.js",
     "check:budgets": "node cli/contextuate.mjs check-budgets .",

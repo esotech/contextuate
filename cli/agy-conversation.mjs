@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveAgyBin } from './agy.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_PREFIX_RE = /^[0-9a-f]{6,32}$/i;
@@ -35,7 +36,15 @@ export function parseAgyModelsOutput(rawText) {
 }
 
 export function listAvailableModels({ agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
-  const out = execImpl(agyBin, ['models'], {
+  let bin = agyBin;
+  if (execImpl === execFileSync && (!bin || bin === 'agy')) {
+    try {
+      bin = resolveAgyBin({ explicit: bin && bin !== 'agy' ? bin : '', env });
+    } catch {
+      bin = agyBin || 'agy';
+    }
+  }
+  const out = execImpl(bin, ['models'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
     timeout: 10000,
