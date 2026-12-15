@@ -7,7 +7,7 @@ import { parseBudgetArgs, printBudgetHelp, runCheckBudgets } from './check-budge
 import { parseDebtArgs, printDebtHelp, runDebtSweep } from './debt-sweep.mjs';
 import { parseIndexArgs, printIndexHelp, runIndexRepo } from './index-repo.mjs';
 import { parseHooksArgs, printHooksHelp, runHooks } from './hooks.mjs';
-import { parseConfigArgs, printConfigHelp, runConfig } from './runtime-config.mjs';
+import { ensureUserConfig, parseConfigArgs, printConfigHelp, runConfig } from './runtime-config.mjs';
 import { parseAgyArgs, printAgyHelp, runAgy } from './agy.mjs';
 import { maybeCheckForUpdate } from './update-check.mjs';
 
@@ -42,6 +42,10 @@ Run "contextuate <command> --help" for command-specific options.`);
 const rawArgs = process.argv.slice(2);
 const args = rawArgs.filter((arg) => arg !== '--no-update-check');
 const cmd = args[0];
+
+try {
+  ensureUserConfig();
+} catch {}
 
 if (!cmd || cmd === '-h' || cmd === '--help') {
   printMainHelp();

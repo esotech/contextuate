@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
+const CLI_ENTRY = path.join(PKG_ROOT, 'cli', 'contextuate.mjs');
 
 export const CONFIG_VERSION = 1;
 export const DEFAULT_UPDATE_INTERVAL_MIN = 1440; // 24 hours
@@ -54,14 +55,99 @@ export function clampUpdateInterval(minutes) {
   return Math.max(MIN_UPDATE_INTERVAL_MIN, Math.trunc(num));
 }
 
-function defaultRuntime() {
+function defaultRuntime(binDir = path.join(os.homedir(), '.contextuate', 'bin')) {
   return {
     platform: process.platform,
     arch: process.arch,
     nodePath: process.execPath,
     nodeVersion: process.version,
+    cliPath: CLI_ENTRY,
+    binDir,
     geminiConfigDir: path.join(os.homedir(), '.gemini', 'config'),
   };
+}
+
+function shSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function cmdDoubleQuote(value) {
+  return `"${String(value).replace(/%/g, '%%').replace(/"/g, '""')}"`;
+}
+
+function writeIfChanged(filePath, content, mode) {
+  let existing = null;
+  try {
+    existing = fs.readFileSync(filePath, 'utf8');
+  } catch {}
+  if (existing !== content) {
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    if (typeof mode === 'number') {
+      try {
+        fs.chmodSync(tmpPath, mode);
+      } catch {}
+    }
+    fs.renameSync(tmpPath, filePath);
+  }
+  if (typeof mode === 'number') {
+    try {
+      fs.chmodSync(filePath, mode);
+    } catch {}
+  }
+}
+
+/**
+ * Maintain self-healing CLI launchers in ~/.contextuate/bin/ (ctxu8 + contextuate)
+ * pinned to the active Node binary and cli/contextuate.mjs so non-login agent shells
+ * can invoke contextuate deterministically without PATH or shell-profile lookup.
+ *
+ * - POSIX (Linux/macOS): executable 0755 `ctxu8` + `contextuate` in 0755 `binDir`.
+ * - Windows: `ctxu8.cmd` + `contextuate.cmd` (cmd.exe & PowerShell) plus extensionless
+ *   `ctxu8` + `contextuate` POSIX shims (Git Bash / MSYS2), matching npm's dual-shim layout.
+ */
+export function ensureCliShims(
+  binDir,
+  {
+    nodePath = process.execPath,
+    cliPath = CLI_ENTRY,
+    platform = process.platform,
+  } = {}
+) {
+  fs.mkdirSync(binDir, { recursive: true, mode: 0o755 });
+  if (platform !== 'win32') {
+    try {
+      fs.chmodSync(binDir, 0o755);
+    } catch {}
+  }
+
+  const names = ['ctxu8', 'contextuate'];
+  const shims = [];
+
+  if (platform === 'win32') {
+    const cmdContent = `@echo off\r\nsetlocal\r\n${cmdDoubleQuote(nodePath)} ${cmdDoubleQuote(cliPath)} %*\r\nexit /b %ERRORLEVEL%\r\n`;
+    const posixNode = String(nodePath).replace(/\\/g, '/');
+    const posixCli = String(cliPath).replace(/\\/g, '/');
+    const shContent = `#!/bin/sh\n# Managed by @esotech/contextuate — do not edit manually\nexec ${shSingleQuote(posixNode)} ${shSingleQuote(posixCli)} "$@"\n`;
+    for (const name of names) {
+      const cmdTarget = path.join(binDir, `${name}.cmd`);
+      writeIfChanged(cmdTarget, cmdContent);
+      shims.push(cmdTarget);
+
+      const shTarget = path.join(binDir, name);
+      writeIfChanged(shTarget, shContent, 0o755);
+      shims.push(shTarget);
+    }
+  } else {
+    const content = `#!/bin/sh\n# Managed by @esotech/contextuate — do not edit manually\nexec ${shSingleQuote(nodePath)} ${shSingleQuote(cliPath)} "$@"\n`;
+    for (const name of names) {
+      const target = path.join(binDir, name);
+      writeIfChanged(target, content, 0o755);
+      shims.push(target);
+    }
+  }
+
+  return { binDir, shims };
 }
 
 export function loadUserConfig(configPath = getUserConfigPath()) {
@@ -114,17 +200,20 @@ export function ensureUserConfig(options = {}) {
   const clampedInterval = clampUpdateInterval(
     prevUpdates.intervalMinutes ?? DEFAULT_UPDATE_INTERVAL_MIN
   );
+  const binDir = path.join(path.dirname(configPath), 'bin');
 
   const merged = {
     version: CONFIG_VERSION,
     installedVersion: getPackageVersion(),
     runtime: {
-      ...defaultRuntime(),
+      ...defaultRuntime(binDir),
       ...(existing.runtime && typeof existing.runtime === 'object' ? existing.runtime : {}),
       platform: process.platform,
       arch: process.arch,
       nodePath: process.execPath,
       nodeVersion: process.version,
+      cliPath: CLI_ENTRY,
+      binDir,
     },
     updates: {
       enabled: prevUpdates.enabled !== false,
@@ -152,6 +241,11 @@ export function ensureUserConfig(options = {}) {
   try {
     writeConfigAtomic(configPath, merged);
     writeConfigReadme(path.join(path.dirname(configPath), 'README.md'));
+    ensureCliShims(binDir, {
+      nodePath: process.execPath,
+      cliPath: CLI_ENTRY,
+      platform: process.platform,
+    });
   } catch {}
 
   return { configPath, config: merged };
@@ -165,7 +259,7 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
 
 ## Sections
 
-- \`runtime\` — Auto-detected OS (\`platform\`, \`arch\`), pinned \`nodePath\`, and \`geminiConfigDir\`.
+- \`runtime\` — Auto-detected OS (\`platform\`, \`arch\`), pinned \`nodePath\`, \`cliPath\`, \`binDir\` (self-healing launchers at \`~/.contextuate/bin/{ctxu8,contextuate}\`), and \`geminiConfigDir\`.
 - \`updates\`
   - \`enabled\` (\`true\`) — Check for newer releases (notification only).
   - \`autoUpdate\` (\`false\`) — Never silently auto-apply CLI/skill updates unless explicitly enabled.
