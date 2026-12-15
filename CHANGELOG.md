@@ -2,6 +2,14 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.4] - 2026-12-14
+
+### Changed
+- **Retryable & verbose npm OIDC Trusted Publishing (`#41`, PR `#42`):** Added `workflow_dispatch` to `.github/workflows/release.yml`, decoupled `npm_published` checks from `tag_exists`, verified and reused the immutable GitHub Release `SHA256SUMS.txt` tarball on npm-only retries, added `--loglevel verbose` to surface registry OIDC exchange diagnostics, and normalized `package.json` `bin` paths.
+
+### Fixed
+- **Clean `session-guard` nudge state & `--home` config scoping (`#41`, PR `#42`):** Stopped setting `blocked_reason` on non-blocking `staleCacheMode` / `contextCeilingMode` nudges so subsequent manual `!fork` handoffs report `Manual handoff via !fork`, and scoped `ensureUserConfig()` in `cli/hooks.mjs` to `--home` during custom-home installs and tests.
+
 ## [3.2.3] - 2026-12-14
 
 ### Fixed
