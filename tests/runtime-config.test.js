@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   MIN_UPDATE_INTERVAL_MIN,
   clampUpdateInterval,
+  ensureCliShims,
   ensureUserConfig,
   loadUserConfig,
   maybeCheckForUpdate,
@@ -151,6 +152,52 @@ test('runConfig supports get, disable, enable, and clamped set on ~/.contextuate
     );
     assert.equal(clamped.ok, true);
     assert.equal(clamped.value, MIN_UPDATE_INTERVAL_MIN);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureCliShims creates executable POSIX and Windows launchers pinned to nodePath + cliPath', () => {
+  const dir = makeTmpDir();
+  try {
+    const posixDir = path.join(dir, 'posix-bin');
+    const posix = ensureCliShims(posixDir, {
+      nodePath: "/opt/it's node/bin/node",
+      cliPath: '/opt/pkg/cli/contextuate.mjs',
+      platform: 'linux',
+    });
+    assert.equal(posix.shims.length, 2);
+    const ctxu8Posix = fs.readFileSync(path.join(posixDir, 'ctxu8'), 'utf8');
+    assert.match(ctxu8Posix, /^#!\/bin\/sh\n/);
+    assert.ok(ctxu8Posix.includes("exec '/opt/it'\\''s node/bin/node' '/opt/pkg/cli/contextuate.mjs' \"$@\""));
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(posixDir).mode & 0o777, 0o755);
+      assert.equal(fs.statSync(path.join(posixDir, 'ctxu8')).mode & 0o777, 0o755);
+      assert.equal(fs.statSync(path.join(posixDir, 'contextuate')).mode & 0o777, 0o755);
+    }
+
+    const winDir = path.join(dir, 'win-bin');
+    const win = ensureCliShims(winDir, {
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@esotech\\contextuate\\cli\\contextuate.mjs',
+      platform: 'win32',
+    });
+    assert.equal(win.shims.length, 4);
+    const ctxu8Win = fs.readFileSync(path.join(winDir, 'ctxu8.cmd'), 'utf8');
+    assert.ok(ctxu8Win.startsWith('@echo off\r\nsetlocal\r\n'));
+    assert.ok(ctxu8Win.includes('"C:\\Program Files\\nodejs\\node.exe"'));
+    assert.ok(ctxu8Win.includes('%*\r\nexit /b %ERRORLEVEL%\r\n'));
+    const ctxu8WinSh = fs.readFileSync(path.join(winDir, 'ctxu8'), 'utf8');
+    assert.ok(ctxu8WinSh.includes("exec 'C:/Program Files/nodejs/node.exe'"));
+
+    // ensureUserConfig also writes runtime.cliPath, runtime.binDir, and shims alongside config.json
+    const cfgDir = path.join(dir, 'user-cfg');
+    const cfgPath = path.join(cfgDir, 'config.json');
+    const { config } = ensureUserConfig({ configPath: cfgPath });
+    assert.equal(config.runtime.binDir, path.join(cfgDir, 'bin'));
+    assert.ok(config.runtime.cliPath.endsWith(path.join('cli', 'contextuate.mjs')));
+    const expectedShim = path.join(cfgDir, 'bin', process.platform === 'win32' ? 'ctxu8.cmd' : 'ctxu8');
+    assert.ok(fs.existsSync(expectedShim));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

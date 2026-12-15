@@ -1,6 +1,6 @@
 {
   "name": "@esotech/contextuate",
-  "version": "3.2.4",
+  "version": "3.2.5",
   "description": "Deterministic lifecycle hooks, context budget checks, prompt-cache optimization, and modular per-harness adapters for AI coding assistants.",
   "type": "module",
   "engines": {
@@ -29,6 +29,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "postinstall": "node -e \"import('./cli/runtime-config.mjs').then((m) => m.ensureUserConfig()).catch(() => {})\"",
     "test": "node --test tests/*.test.js",
     "test:boundary": "node --test tests/public-boundary.test.js",
     "check:budgets": "node cli/contextuate.mjs check-budgets .",

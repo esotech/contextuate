@@ -2,6 +2,17 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.5] - 2026-12-14
+
+### Added
+- **Deterministic zero-lookup CLI shims (`~/.contextuate/bin/`, PR `#44`):** Added `ensureCliShims()` in `cli/runtime-config.mjs` (invoked by `ensureUserConfig()`, CLI startup, and `postinstall`) to maintain self-healing launchers pinned to the active `node` binary and `cli/contextuate.mjs`—atomic `0755` POSIX shims (`ctxu8`, `contextuate`) in `0755` `binDir` on Linux/macOS, and dual `.cmd` (`setlocal` + `exit /b %ERRORLEVEL%`) plus extensionless POSIX shims on Windows. Recorded `runtime.cliPath` and `runtime.binDir` in `~/.contextuate/config.json`.
+
+### Changed
+- **Zero-lookup Antigravity skill invocations (PR `#44`):** Updated `ctxu8-agy-conversations` and `ctxu8-agy-daemon` skills to invoke `~/.contextuate/bin/ctxu8` directly across non-login agent shells without `which`, `find`, or login-shell probes.
+
+### Fixed
+- **Non-login `agy` binary resolution in `conversation models` (PR `#44`):** Updated `listAvailableModels()` in `cli/agy-conversation.mjs` to resolve the `agy` binary via `resolveAgyBin()` instead of relying on bare `agy` being on `$PATH`.
+
 ## [3.2.4] - 2026-12-14
 
 ### Changed
