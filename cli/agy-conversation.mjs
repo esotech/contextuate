@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { resolveAgyBin } from './agy.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -153,6 +154,206 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
 
 export function isUuid(value) {
   return UUID_RE.test(String(value || '').trim());
+}
+
+function uriToFsPath(uri) {
+  const raw = String(uri || '').trim();
+  if (!raw) return '';
+  if (!/^file:\/\//i.test(raw)) return raw;
+  try {
+    return fileURLToPath(raw);
+  } catch {
+    return raw.replace(/^file:\/\//i, '');
+  }
+}
+
+export function defaultProjectsDir({ homeDir = os.homedir(), env = process.env } = {}) {
+  const explicit = (env.ANTIGRAVITY_PROJECTS_DIR || '').trim();
+  if (explicit) return explicit;
+  return path.join(homeDir, '.gemini', 'config', 'projects');
+}
+
+function extractProjectFolders(data) {
+  const resources = data?.projectResources?.resources;
+  if (!Array.isArray(resources)) return [];
+  const folders = [];
+  const seen = new Set();
+  for (const res of resources) {
+    const uri = res?.gitFolder?.folderUri || res?.localFolder?.folderUri || res?.folderUri || '';
+    const fsPath = uriToFsPath(uri);
+    if (fsPath && !seen.has(fsPath)) {
+      seen.add(fsPath);
+      folders.push(fsPath);
+    }
+  }
+  return folders;
+}
+
+export function listProjects({
+  projectsDir = '',
+  appDataDir = '',
+  homeDir = os.homedir(),
+  env = process.env,
+  includeSidecar = false,
+} = {}) {
+  const byId = new Map();
+  const dir = projectsDir || defaultProjectsDir({ homeDir, env });
+
+  if (dir && fs.existsSync(dir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      entries = [];
+    }
+    for (const file of entries) {
+      if (!file.endsWith('.json')) continue;
+      const fullPath = path.join(dir, file);
+      try {
+        const data = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        const id = String(data?.id || file.slice(0, -5)).trim();
+        if (!id) continue;
+        const isSidecar = Boolean(data?.sidecar);
+        if (isSidecar && !includeSidecar) continue;
+        const folders = extractProjectFolders(data);
+        byId.set(id, {
+          id,
+          name: String(data?.name || id).trim(),
+          folders,
+          primaryFolder: folders[0] || null,
+          isSidecar,
+          isWorkspaceOnly: Boolean(data?.isWorkspaceOnly),
+          source: 'config',
+        });
+      } catch {
+        // Ignore malformed project JSON files
+      }
+    }
+  }
+
+  // Secondary fallback: legacy/CLI cache/projects.json ({ "/path/to/repo": "<uuid>" })
+  const explicitDirSet = Boolean(projectsDir || (env.ANTIGRAVITY_PROJECTS_DIR || '').trim());
+  if (!explicitDirSet) {
+    const cacheDirs = [];
+    const activeAppData = (appDataDir || env.ANTIGRAVITY_APP_DATA_DIR || '').trim();
+    if (activeAppData) cacheDirs.push(activeAppData);
+    cacheDirs.push(path.join(homeDir, '.gemini', 'antigravity-cli'));
+    cacheDirs.push(path.join(homeDir, '.gemini', 'antigravity'));
+    const seenCache = new Set();
+
+    for (const baseDir of cacheDirs) {
+      const cacheFile = path.join(baseDir, 'cache', 'projects.json');
+      if (seenCache.has(cacheFile) || !fs.existsSync(cacheFile)) continue;
+      seenCache.add(cacheFile);
+      try {
+        const map = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
+        for (const [folderPath, rawId] of Object.entries(map)) {
+          const id = String(rawId || '').trim();
+          const cleanPath = String(folderPath || '').trim();
+          if (!id || byId.has(id)) continue;
+          const baseName = path.basename(cleanPath) || id;
+          byId.set(id, {
+            id,
+            name: baseName,
+            folders: cleanPath ? [cleanPath] : [],
+            primaryFolder: cleanPath || null,
+            isSidecar: false,
+            isWorkspaceOnly: false,
+            source: 'cache',
+          });
+        }
+      } catch {
+        // Ignore unreadable cache files
+      }
+    }
+  }
+
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+export function scoreProjectMatch(project, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return { score: 0, matchType: 'none' };
+
+  const id = String(project.id || '').toLowerCase();
+  const name = String(project.name || '').toLowerCase();
+  const folders = Array.isArray(project.folders) ? project.folders : [];
+  const primary = String(project.primaryFolder || folders[0] || '').replace(/[\\/]+$/, '');
+  const primaryLower = primary.toLowerCase();
+  const primaryBase = primary ? path.basename(primary).toLowerCase() : '';
+  const qNorm = q.replace(/[\\/]+$/, '');
+
+  if (id === q) return { score: 100, matchType: 'exact-id' };
+  if (name === q) return { score: 95, matchType: 'exact-name' };
+  if (primaryLower && primaryLower === qNorm) return { score: 92, matchType: 'exact-primary-path' };
+  if (primaryBase && primaryBase === qNorm) return { score: 90, matchType: 'exact-primary-folder' };
+
+  for (const f of folders) {
+    const clean = String(f || '').replace(/[\\/]+$/, '');
+    if (!clean) continue;
+    if (clean.toLowerCase() === qNorm) return { score: 86, matchType: 'exact-folder-path' };
+    if (path.basename(clean).toLowerCase() === qNorm) return { score: 84, matchType: 'exact-folder-name' };
+  }
+
+  if (name.startsWith(q)) return { score: 78, matchType: 'prefix-name' };
+  if (primaryBase && primaryBase.startsWith(qNorm)) return { score: 75, matchType: 'prefix-primary-folder' };
+  if (name.includes(q)) return { score: 68, matchType: 'substring-name' };
+  if (primaryBase && primaryBase.includes(qNorm)) return { score: 65, matchType: 'substring-primary-folder' };
+  if (HEX_PREFIX_RE.test(q) && id.startsWith(q)) return { score: 62, matchType: 'id-prefix' };
+
+  for (const f of folders) {
+    const base = path.basename(String(f || '').replace(/[\\/]+$/, '')).toLowerCase();
+    if (base && base.includes(qNorm)) return { score: 60, matchType: 'substring-folder-name' };
+  }
+
+  return { score: 0, matchType: 'none' };
+}
+
+export function resolveProjectSpec(
+  projectInput,
+  { projects = null, projectsDir = '', appDataDir = '', homeDir = os.homedir(), env = process.env } = {},
+) {
+  const raw = String(projectInput || '').trim();
+  if (!raw) return { id: '', name: null, project: null, matched: false };
+
+  const catalog = Array.isArray(projects)
+    ? projects
+    : listProjects({ projectsDir, appDataDir, homeDir, env });
+
+  if (isUuid(raw)) {
+    const known = catalog.find((p) => p.id.toLowerCase() === raw.toLowerCase()) || null;
+    return { id: known ? known.id : raw, name: known?.name || null, project: known, matched: Boolean(known) };
+  }
+
+  if (!catalog.length) {
+    return { id: raw, name: null, project: null, matched: false };
+  }
+
+  const scored = catalog
+    .map((project) => ({ project, ...scoreProjectMatch(project, raw) }))
+    .filter((m) => m.score > 0)
+    .sort((a, b) => b.score - a.score || a.project.name.localeCompare(b.project.name));
+
+  if (!scored.length) {
+    const available = catalog.map((p) => `${p.name} (${p.id})`).join(', ');
+    throw new Error(
+      `Could not resolve project "${raw}". Available projects: ${available}. ` +
+        'Run "contextuate agy conversation projects" to list all projects.',
+    );
+  }
+
+  const topScore = scored[0].score;
+  const tied = scored.filter((m) => m.score === topScore);
+  if (tied.length > 1) {
+    const candidates = tied.map((m) => `${m.project.name} (${m.project.id})`).join(', ');
+    throw new Error(
+      `Ambiguous project "${raw}" matched multiple projects: ${candidates}. Pass the full project name or UUID.`,
+    );
+  }
+
+  const best = scored[0].project;
+  return { id: best.id, name: best.name, project: best, matched: true, matchType: scored[0].matchType };
 }
 
 export function defaultConfirmStorePath({
@@ -562,6 +763,7 @@ const VALID_SUBACTIONS = new Set([
   'delete',
   'copy',
   'models',
+  'projects',
 ]);
 
 export function parseConversationArgs(argv) {
@@ -586,6 +788,7 @@ export function parseConversationArgs(argv) {
     json: false,
     quiet: false,
     includeArchived: false,
+    includeSidecar: false,
     all: false,
     allPages: false,
     projectId: '',
@@ -640,6 +843,9 @@ export function parseConversationArgs(argv) {
     },
     '--include-archived': () => {
       opts.includeArchived = true;
+    },
+    '--include-sidecar': () => {
+      opts.includeSidecar = true;
     },
   };
 
@@ -737,10 +943,23 @@ function emitOutput(opts, text, jsonPayload) {
   }
 }
 
+function resolveProjectOption(rawProject, opts) {
+  if (!rawProject) return { id: '', name: null, project: null, matched: false };
+  return resolveProjectSpec(rawProject, {
+    projects: opts.projects,
+    projectsDir: opts.projectsDir,
+    appDataDir: opts.appDataDir,
+    homeDir: opts.homeDir,
+    env: opts.env || process.env,
+  });
+}
+
 async function handleList(opts) {
   const limit = opts.limit || 20;
+  const resolvedProject = resolveProjectOption(opts.projectId, opts);
   const conversations = await listAllMatchingPages({
     ...opts,
+    projectId: resolvedProject.id || opts.projectId,
     pageSize: Math.min(100, limit),
     allPages: opts.allPages || limit > 100,
   });
@@ -754,7 +973,11 @@ async function handleList(opts) {
 
 async function handleFind(opts) {
   const cfg = resolveServiceConfig(opts);
-  const found = await findConversations(opts.query, opts);
+  const resolvedProject = resolveProjectOption(opts.projectId, opts);
+  const found = await findConversations(opts.query, {
+    ...opts,
+    projectId: resolvedProject.id || opts.projectId,
+  });
   if (!found.best) {
     const msg = `No conversation matched "${opts.query}".`;
     emitOutput(opts, msg, { ok: false, query: opts.query, matches: [] });
@@ -859,7 +1082,22 @@ function readPromptText(opts) {
 async function handleCreate(opts) {
   const cfg = resolveServiceConfig(opts);
   const env = opts.env || process.env;
-  const projectId = opts.projectId || cfg.currentProjectId;
+  let resolvedProject = { id: '', name: null, project: null, matched: false };
+  if (opts.projectId) {
+    resolvedProject = resolveProjectOption(opts.projectId, opts);
+  } else if (cfg.currentProjectId) {
+    const catalog = Array.isArray(opts.projects)
+      ? opts.projects
+      : listProjects({
+          projectsDir: opts.projectsDir,
+          appDataDir: opts.appDataDir,
+          homeDir: opts.homeDir,
+          env,
+        });
+    const known = catalog.find((p) => p.id.toLowerCase() === cfg.currentProjectId.toLowerCase()) || null;
+    resolvedProject = { id: cfg.currentProjectId, name: known?.name || null, project: known, matched: Boolean(known) };
+  }
+  const projectId = resolvedProject.id || cfg.currentProjectId;
   const payload = {};
   if (projectId) payload.projectId = projectId;
   if (opts.environmentId) {
@@ -914,7 +1152,7 @@ async function handleCreate(opts) {
   const lines = [
     `Created: ${formatConversationRow(conv)}`,
     `Link:    ${markdownLink}`,
-    `Project: ${effectiveProjectId || '(none)'}`,
+    `Project: ${resolvedProject.name ? `${resolvedProject.name} (${effectiveProjectId || 'none'})` : effectiveProjectId || '(none)'}`,
   ];
   if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
   if (source?.conversationId) {
@@ -928,6 +1166,7 @@ async function handleCreate(opts) {
     ok: true,
     conversationId: conv.id,
     projectId: effectiveProjectId,
+    projectName: resolvedProject.name || null,
     model: resolvedModel || null,
     url,
     markdownLink,
@@ -1058,7 +1297,11 @@ async function handleCopy(opts) {
     ? found.best
     : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
 
-  const targetProjectId = opts.toProjectId || opts.projectId || source.metadata?.projectId || cfg.currentProjectId;
+  const rawTargetProject = opts.toProjectId || opts.projectId;
+  const resolvedTargetProject = rawTargetProject
+    ? resolveProjectOption(rawTargetProject, opts)
+    : { id: source.metadata?.projectId || cfg.currentProjectId, name: null, project: null, matched: false };
+  const targetProjectId = resolvedTargetProject.id || source.metadata?.projectId || cfg.currentProjectId;
   const sourceProjectId = source.metadata?.projectId || cfg.currentProjectId || '';
   const title = opts.title || `Copy of ${displayTitle(source)}`;
   const tags = opts.tags?.length ? opts.tags : source.annotations?.tags || source.metadata?.tags || [];
@@ -1112,7 +1355,7 @@ async function handleCopy(opts) {
   const lines = [
     `Copied ${source.id} -> ${formatConversationRow(created)}`,
     `Link:    ${markdownLink}`,
-    `Project: ${effectiveProjectId || '(none)'}`,
+    `Project: ${resolvedTargetProject.name ? `${resolvedTargetProject.name} (${effectiveProjectId || 'none'})` : effectiveProjectId || '(none)'}`,
   ];
   if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
   lines.push(
@@ -1124,6 +1367,7 @@ async function handleCopy(opts) {
     ok: true,
     conversationId: created.id,
     projectId: effectiveProjectId,
+    projectName: resolvedTargetProject.name || null,
     model: resolvedModel || null,
     url,
     markdownLink,
@@ -1150,6 +1394,45 @@ async function handleModels(opts) {
   return { ok: true, count: models.length, models };
 }
 
+async function handleProjects(opts) {
+  const env = opts.env || process.env;
+  const currentProjectId = (env.ANTIGRAVITY_PROJECT_ID || '').trim() || null;
+  let projects = Array.isArray(opts.projects)
+    ? opts.projects
+    : listProjects({
+        projectsDir: opts.projectsDir,
+        appDataDir: opts.appDataDir,
+        homeDir: opts.homeDir,
+        env,
+        includeSidecar: opts.includeSidecar,
+      });
+
+  if (opts.query) {
+    projects = projects
+      .map((p) => ({ project: p, ...scoreProjectMatch(p, opts.query) }))
+      .filter((m) => m.score > 0)
+      .sort((a, b) => b.score - a.score || a.project.name.localeCompare(b.project.name))
+      .map((m) => m.project);
+  }
+
+  const enriched = projects.map((p) => ({
+    ...p,
+    isCurrent: Boolean(currentProjectId && p.id === currentProjectId),
+  }));
+
+  const lines = enriched.length
+    ? enriched.map((p) => {
+        const marker = p.isCurrent ? '*' : ' ';
+        const folder = p.primaryFolder ? `  (${p.primaryFolder})` : '';
+        return `${marker} ${p.id}  ${p.name}${folder}`;
+      })
+    : [opts.query ? `No projects matched "${opts.query}".` : 'No Antigravity projects found.'];
+
+  const payload = { ok: true, count: enriched.length, currentProjectId, projects: enriched };
+  emitOutput(opts, lines.join('\n'), payload);
+  return payload;
+}
+
 export async function runConversation(opts = {}) {
   const sub = opts.subaction;
   if (sub === 'list') return handleList(opts);
@@ -1162,6 +1445,7 @@ export async function runConversation(opts = {}) {
   if (sub === 'delete') return handleDelete(opts);
   if (sub === 'copy') return handleCopy(opts);
   if (sub === 'models') return handleModels(opts);
+  if (sub === 'projects') return handleProjects(opts);
   throw new Error(`Unknown conversation subcommand "${sub}".`);
 }
 
@@ -1191,10 +1475,12 @@ Subcommands:
   delete <query|uuid> Find + require --confirm <token> from find/preview before deleting
   copy <query|uuid>   Handoff-copy to another project on the same surface (--to-project, --model, --thinking, --prompt)
   models              List live available models and thinking levels from "agy models"
+  projects [query]    List/search Antigravity projects (name, folder, UUID; * marks current)
 
 Common Options:
-  --project <uuid>    Filter or target a specific projectId
+  --project <name|id> Filter or target a project by name, folder, or UUID
   --include-archived  Include archived conversations in list/find
+  --include-sidecar   Include internal sidecar projects in projects listing
   --json              Emit machine-readable JSON
   -q, --quiet         Suppress stdout output
   -h, --help          Show this help`);
