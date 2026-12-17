@@ -2,6 +2,25 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.5] - 2026-12-14
+
+### Added
+- **Deterministic zero-lookup CLI shims (`~/.contextuate/bin/`, PR `#44`):** Added `ensureCliShims()` in `cli/runtime-config.mjs` (invoked by `ensureUserConfig()`, CLI startup, and `postinstall`) to maintain self-healing launchers pinned to the active `node` binary and `cli/contextuate.mjs`—atomic `0755` POSIX shims (`ctxu8`, `contextuate`) in `0755` `binDir` on Linux/macOS, and dual `.cmd` (`setlocal` + `exit /b %ERRORLEVEL%`) plus extensionless POSIX shims on Windows. Recorded `runtime.cliPath` and `runtime.binDir` in `~/.contextuate/config.json`.
+
+### Changed
+- **Zero-lookup Antigravity skill invocations (PR `#44`):** Updated `ctxu8-agy-conversations` and `ctxu8-agy-daemon` skills to invoke `~/.contextuate/bin/ctxu8` directly across non-login agent shells without `which`, `find`, or login-shell probes.
+
+### Fixed
+- **Non-login `agy` binary resolution in `conversation models` (PR `#44`):** Updated `listAvailableModels()` in `cli/agy-conversation.mjs` to resolve the `agy` binary via `resolveAgyBin()` instead of relying on bare `agy` being on `$PATH`.
+
+## [3.2.4] - 2026-12-14
+
+### Changed
+- **Retryable & verbose npm OIDC Trusted Publishing (`#41`, PR `#42`):** Added `workflow_dispatch` to `.github/workflows/release.yml`, decoupled `npm_published` checks from `tag_exists`, verified and reused the immutable GitHub Release `SHA256SUMS.txt` tarball on npm-only retries, added `--loglevel verbose` to surface registry OIDC exchange diagnostics, and normalized `package.json` `bin` paths.
+
+### Fixed
+- **Clean `session-guard` nudge state & `--home` config scoping (`#41`, PR `#42`):** Stopped setting `blocked_reason` on non-blocking `staleCacheMode` / `contextCeilingMode` nudges so subsequent manual `!fork` handoffs report `Manual handoff via !fork`, and scoped `ensureUserConfig()` in `cli/hooks.mjs` to `--home` during custom-home installs and tests.
+
 ## [3.2.3] - 2026-12-14
 
 ### Fixed
