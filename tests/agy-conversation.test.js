@@ -12,11 +12,13 @@ import {
   formatConversationUrl,
   isUuid,
   issueConfirmToken,
+  listProjects,
   normalizeLoopbackAddress,
   parseAgyModelsOutput,
   parseConversationArgs,
   resolveDefaultModel,
   resolveModelSpec,
+  resolveProjectSpec,
   runConversation,
 } from '../cli/agy-conversation.mjs';
 
@@ -106,6 +108,7 @@ function makeTestEnv() {
     ANTIGRAVITY_LS_ADDRESS: 'localhost:55555',
     ANTIGRAVITY_CSRF_TOKEN: 'test-csrf-token',
     ANTIGRAVITY_PROJECT_ID: 'proj-default',
+    ANTIGRAVITY_PROJECTS_DIR: path.join(os.tmpdir(), 'contextuate-nonexistent-projects-dir'),
   };
 }
 
@@ -481,4 +484,127 @@ test('create, copy, get, and find return clickable conversation:// markdown link
     buildProvenanceHeader({ conversationId: 'id-1', projectId: 'proj-1', env: {} }),
     '[Spawned from conversation id-1 (project: proj-1; link: conversation://id-1; artifacts: brain/id-1)]',
   );
+});
+
+test('listProjects, resolveProjectSpec, and projects subcommand resolve names, folders, and UUIDs', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'contextuate-projects-test-'));
+  const projectsDir = path.join(tmpRoot, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+
+  const alphaId = 'aaaa1111-1111-4111-8111-111111111111';
+  const betaId = 'bbbb2222-2222-4222-8222-222222222222';
+  const sidecarId = 'cccc3333-3333-4333-8333-333333333333';
+
+  fs.writeFileSync(
+    path.join(projectsDir, `${alphaId}.json`),
+    JSON.stringify({
+      id: alphaId,
+      name: 'Alpha App',
+      projectResources: {
+        resources: [
+          { gitFolder: { folderUri: 'file:///workspace/alpha-app', defaultBranch: 'main' } },
+          { folderUri: 'file:///workspace/shared-hub' },
+        ],
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(projectsDir, `${betaId}.json`),
+    JSON.stringify({
+      id: betaId,
+      name: 'Beta Tools',
+      projectResources: {
+        resources: [{ gitFolder: { folderUri: 'file:///workspace/beta-tools' } }],
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(projectsDir, `${sidecarId}.json`),
+    JSON.stringify({
+      id: sidecarId,
+      name: 'swarm/board',
+      sidecar: { sidecarId: 'swarm/board' },
+    }),
+  );
+
+  // Sidecars excluded by default, included with includeSidecar
+  const defaultList = listProjects({ projectsDir });
+  assert.equal(defaultList.length, 2);
+  assert.deepEqual(
+    defaultList.map((p) => p.name),
+    ['Alpha App', 'Beta Tools'],
+  );
+  assert.equal(defaultList[0].primaryFolder, '/workspace/alpha-app');
+  assert.equal(listProjects({ projectsDir, includeSidecar: true }).length, 3);
+
+  // Resolution by exact name, folder basename, path, prefix, and UUID
+  assert.equal(resolveProjectSpec('alpha app', { projectsDir }).id, alphaId);
+  assert.equal(resolveProjectSpec('alpha-app', { projectsDir }).id, alphaId);
+  assert.equal(resolveProjectSpec('/workspace/beta-tools', { projectsDir }).id, betaId);
+  assert.equal(resolveProjectSpec('beta', { projectsDir }).id, betaId);
+  assert.equal(resolveProjectSpec(alphaId, { projectsDir }).name, 'Alpha App');
+  assert.throws(() => resolveProjectSpec('does-not-exist', { projectsDir }), /Could not resolve project/);
+
+  // Ambiguous match throws clearly
+  const dupProjects = [
+    { id: alphaId, name: 'Demo One', folders: ['/workspace/demo-one'], primaryFolder: '/workspace/demo-one' },
+    { id: betaId, name: 'Demo Two', folders: ['/workspace/demo-two'], primaryFolder: '/workspace/demo-two' },
+  ];
+  assert.throws(() => resolveProjectSpec('demo', { projects: dupProjects }), /Ambiguous project/);
+
+  // projects subcommand marks current project and filters by query
+  const env = { ...makeTestEnv(), ANTIGRAVITY_PROJECT_ID: alphaId, ANTIGRAVITY_PROJECTS_DIR: projectsDir };
+  const allRes = await runConversation({
+    ...parseConversationArgs(['projects', '--quiet']),
+    env,
+  });
+  assert.equal(allRes.ok, true);
+  assert.equal(allRes.count, 2);
+  assert.equal(allRes.projects.find((p) => p.id === alphaId).isCurrent, true);
+  assert.equal(allRes.projects.find((p) => p.id === betaId).isCurrent, false);
+
+  const filteredRes = await runConversation({
+    ...parseConversationArgs(['projects', 'beta', '--quiet']),
+    env,
+  });
+  assert.equal(filteredRes.count, 1);
+  assert.equal(filteredRes.projects[0].id, betaId);
+
+  // create, list, and copy resolve --project / --to-project by human name
+  const { fetchImpl, calls } = makeMockService([
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      metadata: { projectId: alphaId, createTime: '2026-12-01T10:00:00Z', tags: [] },
+      annotations: { title: 'Alpha Thread', archived: false },
+      state: { summary: 'Alpha summary', runState: 'RUN_STATE_IDLE' },
+    },
+  ]);
+  const models = parseAgyModelsOutput(SAMPLE_MODELS_RAW);
+
+  const created = await runConversation({
+    ...parseConversationArgs(['create', '--title', 'New Beta Session', '--project', 'Beta Tools', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(created.projectId, betaId);
+  assert.equal(created.projectName, 'Beta Tools');
+  assert.equal(calls.at(-1).body.projectId, betaId);
+
+  const listed = await runConversation({
+    ...parseConversationArgs(['list', '--project', 'alpha-app', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(listed.count, 1);
+  assert.equal(calls.at(-1).body.projectId, alphaId);
+
+  const copied = await runConversation({
+    ...parseConversationArgs(['copy', 'Alpha Thread', '--to-project', 'beta-tools', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(copied.projectId, betaId);
+  assert.equal(copied.projectName, 'Beta Tools');
 });

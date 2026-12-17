@@ -2,6 +2,14 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.2.6] - 2026-12-16
+
+### Added
+- **Antigravity project discovery & name/folder resolution (PR `#46`):** Added `ctxu8 agy conversation projects [query] [--include-sidecar] [--json]` reading `~/.gemini/config/projects/*.json` (with fallback to `<appDataDir>/cache/projects.json`, excluding internal sidecars by default and marking `$ANTIGRAVITY_PROJECT_ID` with `*`), plus `resolveProjectSpec()` so `--project` and `--to-project` across `list`, `find`, `create`, and `copy` resolve project names, folder names/paths, or UUIDs with clear ambiguity and not-found errors.
+
+### Changed
+- **Antigravity conversation skill discovery & precedence (PR `#46`):** Rewrote `harnesses/antigravity/skills/ctxu8-agy-conversations/SKILL.md` description and precedence rules to match natural-language session/thread/chat triggers and explicitly supersede the built-in `conversations` curl skill within the 240-char description and 3.5 KB body budgets.
+
 ## [3.2.5] - 2026-12-14
 
 ### Added
