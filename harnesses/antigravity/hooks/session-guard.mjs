@@ -50,8 +50,9 @@ const ORCHESTRATOR_NEGATED_RE =
   /\b(?:without|no|not|never|skip|avoid|don['’]?t)\s+(?:use\s+|using\s+|invoke\s+|invoking\s+)?[`"'(*]*\/?gemini-orchestrator\b[`"')*]*/gi;
 const ORCHESTRATOR_RE = /(?<![\w.:/-])\/?gemini-orchestrator(?![\w/-])/i;
 const FANOUT_CMD_RE = /(?:^|\s)\/(teamwork|swarm)(?=\s|$)/i;
+const CARBON_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon))/i;
 const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
-const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|xhigh)/i;
+const HIGH_BURN_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon)|neon.*(?:high|xhigh)|opus.*(?:medium|high|xhigh))/i;
 const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
 const GUARD_PROTECTED_CLI_RE =
@@ -628,7 +629,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
 
   if (!isFanoutGuardEnabled(cfg)) return { decision: 'allow' };
   const parentModel = String(payload.modelName || '').trim();
-  const parentIsCarbon = /carbon/i.test(parentModel);
+  const parentIsCarbon = CARBON_MODEL_RE.test(parentModel);
 
   if (name === 'invoke_subagent') {
     const reqModel = String(args.Model || 'inherit').trim().toLowerCase();
@@ -639,8 +640,8 @@ function evaluatePreToolUse(payload, cfg = {}) {
           `Quota guard: parent session is on ${parentModel}. ` +
           `Do not spawn invoke_subagent with Model="${reqModel || 'inherit'}" (silently inherits Carbon). ` +
           `Re-invoke with Model="flash" (or "flash_lite" for trivial lookups), OR use ` +
-          `swarm(action="add", model="gemini-4-hydrogen-high") / swarm(action="add", model="gemini-4-neon-medium") ` +
-          `when you need a specific Gemini 4 model pinned.`,
+          `swarm(action="add", model="gemini-helium-high") / swarm(action="add", model="gemini-4-neon-medium") ` +
+          `when you need a specific Gemini model pinned.`,
       };
     }
     return { decision: 'allow' };
@@ -650,7 +651,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
     const rawModel = String(args.model || '').trim();
     const isInherit = !rawModel || rawModel.toLowerCase() === 'inherit';
     const effectiveModel = isInherit ? parentModel : rawModel;
-    const effectiveIsCarbon = /carbon/i.test(effectiveModel);
+    const effectiveIsCarbon = CARBON_MODEL_RE.test(effectiveModel);
 
     if (effectiveIsCarbon) {
       const detail = isInherit
@@ -660,7 +661,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
         decision: 'deny',
         reason:
           `Quota guard: ${detail} ` +
-          `Explicitly pin model="gemini-4-hydrogen-high" (cheapest for code/tests) or "gemini-4-neon-medium" for swarm workers.`,
+          `Explicitly pin model="gemini-helium-high" (fastest/cheapest for code & tests) or "gemini-4-neon-medium" for swarm workers.`,
       };
     }
     return { decision: 'allow' };
@@ -980,8 +981,8 @@ export function evaluate(payload, options = {}) {
               `Running /${fanoutCmd} on Carbon High or Neon High — or without explicit worker model pinning — ` +
               `can burn a weekly quota in a single session.\n\n` +
               `Recommended instead:\n` +
-              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
-              `- Or explicitly pin worker models (e.g. gemini-4-hydrogen-high) and wave caps in your prompt.\n\n` +
+              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Helium/Neon, and uses artifact-first handoffs).\n` +
+              `- Or explicitly pin worker models (e.g. gemini-helium-high) and wave caps in your prompt.\n\n` +
               `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
               `!fork ${shortConvId(convId)}`
           );
@@ -1017,7 +1018,7 @@ export function evaluate(payload, options = {}) {
               `silently multiplying Carbon (High) across every spawned agent and burning weekly quota at breakneck speed.\n\n` +
               `Recommended instead:\n` +
               `- Switch the main thread to Gemini 4 Neon (Low) or Neon (Medium) and use /gemini-orchestrator.\n` +
-              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Hydrogen / Neon.\n\n` +
+              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Helium / Neon.\n\n` +
               `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
               `!fork ${shortConvId(convId)}`
           );
