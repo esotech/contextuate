@@ -1124,7 +1124,8 @@ async function handleCreate(opts) {
 
   let promptText = readPromptText(opts);
   if (promptText) {
-    if (!opts.noProvenance && cfg.currentConversationId && !promptText.includes(cfg.currentConversationId)) {
+    const hasProvenanceHeader = /^\s*\[(?:Spawned|Copied) from conversation\b/i.test(promptText);
+    if (!opts.noProvenance && cfg.currentConversationId && !hasProvenanceHeader) {
       const provenance = buildProvenanceHeader({
         verb: 'Spawned from',
         conversationId: cfg.currentConversationId,
@@ -1139,10 +1140,20 @@ async function handleCreate(opts) {
   }
 
   const res = await callConversationService('CreateConversation', payload, opts);
-  const conv = res.conversation || res;
+  let conv = res.conversation || res;
+  const requestedGroup = typeof opts.group === 'string' && opts.group.trim() ? opts.group.trim() : '';
+  if (requestedGroup && conv?.id) {
+    const upd = await callConversationService(
+      'UpdateConversation',
+      { conversationId: conv.id, annotations: { conversationGroupId: requestedGroup } },
+      opts,
+    );
+    conv = upd.conversation || conv;
+  }
   const url = formatConversationUrl(conv.id);
   const markdownLink = formatConversationLink(conv, opts.title);
   const effectiveProjectId = conv.metadata?.projectId || projectId || null;
+  const effectiveGroupId = conv.annotations?.conversationGroupId || requestedGroup || null;
   const source = buildSessionMetadata({
     conversationId: cfg.currentConversationId,
     projectId: cfg.currentProjectId,
@@ -1154,6 +1165,7 @@ async function handleCreate(opts) {
     `Link:    ${markdownLink}`,
     `Project: ${resolvedProject.name ? `${resolvedProject.name} (${effectiveProjectId || 'none'})` : effectiveProjectId || '(none)'}`,
   ];
+  if (effectiveGroupId) lines.push(`Group:   ${effectiveGroupId}`);
   if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
   if (source?.conversationId) {
     lines.push(
@@ -1167,6 +1179,7 @@ async function handleCreate(opts) {
     conversationId: conv.id,
     projectId: effectiveProjectId,
     projectName: resolvedProject.name || null,
+    groupId: effectiveGroupId,
     model: resolvedModel || null,
     url,
     markdownLink,
@@ -1468,7 +1481,7 @@ Subcommands:
   find <query|uuid>   Find by exact UUID or ranked name/summary (--all, --closest, --limit)
                       Issues a 5-minute single-use confirmToken for safe delete
   get <query|uuid>    Find + fetch full conversation metadata and runState
-  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --prompt, --prompt-file, --no-provenance)
+  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --group, --prompt, --prompt-file, --no-provenance)
   update <query|uuid> Find + update annotations (--title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group)
   archive <query|id>  Shortcut for: update <query|id> --archive
   unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived

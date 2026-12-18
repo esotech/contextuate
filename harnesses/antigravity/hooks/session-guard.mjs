@@ -56,6 +56,7 @@ const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
 const GUARD_PROTECTED_CLI_RE =
   /\b(?:contextuate|ctxu8)(?:\.mjs|\.cmd)?\s+(?:config\b|hooks\s+uninstall\b)/i;
+const FORKESTRATOR_HEADER_RE = /\[Forkestrator\s+group=([a-zA-Z0-9._-]+)/;
 
 function isCarbonHighModel(modelName) {
   return CARBON_HIGH_RE.test(String(modelName || ''));
@@ -668,6 +669,60 @@ function evaluatePreToolUse(payload, cfg = {}) {
   return { decision: 'allow' };
 }
 
+export function syncForkestratorPhaseRunning(convId, userInput, nowTs, options = {}) {
+  try {
+    const id = String(convId || '').trim();
+    if (!id || id === 'ephemeral') return null;
+    const baseDir =
+      (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim() ||
+      path.join(os.homedir(), '.contextuate', 'forkestrator');
+    if (!fs.existsSync(baseDir)) return null;
+
+    const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
+    const candidateDirs = [];
+    if (headerMatch) {
+      candidateDirs.push(headerMatch[1]);
+    } else if (!options.hasTranscriptFile) {
+      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) candidateDirs.push(entry.name);
+      }
+    } else {
+      return null;
+    }
+
+    for (const dirName of candidateDirs) {
+      const groupDir = path.join(baseDir, dirName);
+      const manifestPath = path.join(groupDir, 'manifest.json');
+      if (!fs.existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (!manifest || manifest.status !== 'active' || !Array.isArray(manifest.phases)) continue;
+      const phase = manifest.phases.find((p) => p && p.sessionId === id);
+      if (!phase) continue;
+      if (phase.status !== 'spawned' && phase.status !== 'gated') {
+        return { groupId: manifest.groupId, phase: phase.phase, updated: false };
+      }
+
+      const iso = new Date((Number.isFinite(nowTs) ? nowTs : Date.now() / 1000) * 1000).toISOString();
+      phase.status = 'running';
+      phase.startedAt = phase.startedAt || iso;
+      manifest.updatedAt = iso;
+      const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpManifest, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmpManifest, manifestPath);
+
+      const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const pad = String(Math.max(0, Math.trunc(Number(phase.phase) || 0))).padStart(2, '0');
+      const ledgerPath = path.join(groupDir, 'sessions', `${pad}-${safeId}.json`);
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      const tmpLedger = `${ledgerPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpLedger, JSON.stringify(phase, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmpLedger, ledgerPath);
+      return { groupId: manifest.groupId, phase: phase.phase, updated: true };
+    }
+  } catch {}
+  return null;
+}
+
 export function evaluate(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return {};
   const cfg = loadConfig(options.configPath || defaultConfigPath());
@@ -725,6 +780,13 @@ export function evaluate(payload, options = {}) {
   const statePath = options.statePath || defaultStatePath();
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
+
+  if (payload.conversationId) {
+    syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
+      forkestratorDir: options.forkestratorDir,
+      hasTranscriptFile,
+    });
+  }
 
   // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.
   if (forkCmd.matched) {

@@ -18,6 +18,7 @@
     "./cli/hooks": "./cli/hooks.mjs",
     "./cli/agy": "./cli/agy.mjs",
     "./cli/agy-conversation": "./cli/agy-conversation.mjs",
+    "./cli/agy-fork": "./cli/agy-fork.mjs",
     "./cli/update-check": "./cli/update-check.mjs"
   },
   "files": [

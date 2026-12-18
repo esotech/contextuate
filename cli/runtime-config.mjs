@@ -33,6 +33,54 @@ export const DEFAULT_SESSION_GUARD_HOOK = Object.freeze({
   }),
 });
 
+export const DEFAULT_FORKESTRATOR_CONFIG = Object.freeze({
+  enabled: true,
+  defaultGateMode: 'auto',
+  maxPhases: 12,
+  defaultModel: 'gemini-4-neon-medium',
+  defaultThinking: 'medium',
+  snapshotHandoff: true,
+  autoArchiveOnClose: false,
+  requireCleanGit: false,
+});
+
+export function getForkestratorDir(options = {}) {
+  const explicit = (options.baseDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim();
+  if (explicit) return path.resolve(explicit);
+  const configPath = getUserConfigPath(options.configPath);
+  return path.join(path.dirname(configPath), 'forkestrator');
+}
+
+export function getForkestratorConfig(options = {}) {
+  const cfg = loadUserConfig(getUserConfigPath(options.configPath));
+  const user =
+    cfg.forkestrator && typeof cfg.forkestrator === 'object' && !Array.isArray(cfg.forkestrator)
+      ? cfg.forkestrator
+      : {};
+  const gateMode = user.defaultGateMode === 'gated' ? 'gated' : DEFAULT_FORKESTRATOR_CONFIG.defaultGateMode;
+  const maxPhasesRaw = Number(user.maxPhases);
+  const maxPhases =
+    Number.isFinite(maxPhasesRaw) && maxPhasesRaw >= 1
+      ? Math.trunc(maxPhasesRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxPhases;
+  return {
+    enabled: user.enabled !== false,
+    defaultGateMode: gateMode,
+    maxPhases,
+    defaultModel:
+      typeof user.defaultModel === 'string' && user.defaultModel.trim()
+        ? user.defaultModel.trim()
+        : DEFAULT_FORKESTRATOR_CONFIG.defaultModel,
+    defaultThinking:
+      typeof user.defaultThinking === 'string' && user.defaultThinking.trim()
+        ? user.defaultThinking.trim()
+        : DEFAULT_FORKESTRATOR_CONFIG.defaultThinking,
+    snapshotHandoff: user.snapshotHandoff !== false,
+    autoArchiveOnClose: user.autoArchiveOnClose === true,
+    requireCleanGit: user.requireCleanGit === true,
+  };
+}
+
 export function getPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
@@ -196,6 +244,12 @@ export function ensureUserConfig(options = {}) {
     prevSg.settings && typeof prevSg.settings === 'object' && !Array.isArray(prevSg.settings)
       ? prevSg.settings
       : {};
+  const prevFork =
+    existing.forkestrator &&
+    typeof existing.forkestrator === 'object' &&
+    !Array.isArray(existing.forkestrator)
+      ? existing.forkestrator
+      : {};
 
   const clampedInterval = clampUpdateInterval(
     prevUpdates.intervalMinutes ?? DEFAULT_UPDATE_INTERVAL_MIN
@@ -235,6 +289,19 @@ export function ensureUserConfig(options = {}) {
           ...prevSettings,
         },
       },
+    },
+    forkestrator: {
+      ...DEFAULT_FORKESTRATOR_CONFIG,
+      ...prevFork,
+      enabled: prevFork.enabled !== false,
+      defaultGateMode: prevFork.defaultGateMode === 'gated' ? 'gated' : DEFAULT_FORKESTRATOR_CONFIG.defaultGateMode,
+      maxPhases:
+        Number.isFinite(Number(prevFork.maxPhases)) && Number(prevFork.maxPhases) >= 1
+          ? Math.trunc(Number(prevFork.maxPhases))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxPhases,
+      snapshotHandoff: prevFork.snapshotHandoff !== false,
+      autoArchiveOnClose: prevFork.autoArchiveOnClose === true,
+      requireCleanGit: prevFork.requireCleanGit === true,
     },
   };
 
@@ -277,6 +344,14 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`settings.contextNudgeTokens\` (\`180000\`) — Set to \`0\` to disable.
   - \`settings.contextCeilingMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking checkpoint banner or hard-stop at ceiling bands.
   - \`settings.contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`) — Set \`contextCeilingTokens\` to \`0\` to disable.
+- \`forkestrator\`
+  - \`enabled\` (\`true\`) — Enable \`ctxu8 agy fork\` phased orchestration and session-start status tracking.
+  - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` spawns the next phase immediately; \`"gated"\` creates it idle for human confirmation.
+  - \`maxPhases\` (\`12\`) — Hard safety ceiling on phases per forkestration group.
+  - \`defaultModel\` (\`"gemini-4-neon-medium"\`) / \`defaultThinking\` (\`"medium"\`) — Default model & thinking level for spawned phases.
+  - \`snapshotHandoff\` (\`true\`) — Snapshot \`artifacts/handoff.md\` into \`sessions/<NN>-<id>.handoff.md\` at every phase transition.
+  - \`autoArchiveOnClose\` (\`false\`) — Archive completed AGY phase conversations automatically on \`ctxu8 agy fork close\`.
+  - \`requireCleanGit\` (\`false\`) — Require clean \`git status\` before \`ctxu8 agy fork next\` spawns the next phase.
 `;
   try {
     fs.mkdirSync(path.dirname(readmePath), { recursive: true });

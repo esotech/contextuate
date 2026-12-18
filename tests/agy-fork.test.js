@@ -1,0 +1,333 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  markForkestratorSessionRunning,
+  parseForkArgs,
+  runFork,
+} from '../cli/agy-fork.mjs';
+import { runConversation } from '../cli/agy-conversation.mjs';
+import { ensureUserConfig, getForkestratorConfig } from '../cli/runtime-config.mjs';
+import { evaluate, syncForkestratorPhaseRunning } from '../harnesses/antigravity/hooks/session-guard.mjs';
+
+function makeTempDir(prefix = 'ctxu8-fork-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function makeMockFetch() {
+  const calls = [];
+  let seq = 1;
+  const fetchImpl = async (url, init = {}) => {
+    const method = String(url).split('/').pop();
+    const body = init.body ? JSON.parse(init.body) : {};
+    calls.push({ method, body });
+
+    if (method === 'CreateConversation') {
+      const id = `11111111-1111-4111-8111-${String(seq++).padStart(12, '0')}`;
+      const payload = {
+        conversation: {
+          id,
+          metadata: {
+            projectId: body.projectId || 'proj-1',
+            tags: body.tags || [],
+          },
+          annotations: {
+            title: body.title || '',
+          },
+          state: { runState: 'RUN_STATE_IDLE' },
+        },
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(payload),
+        json: async () => payload,
+      };
+    }
+
+    if (method === 'UpdateConversation') {
+      const payload = {
+        conversation: {
+          id: body.conversationId,
+          annotations: { ...(body.annotations || {}) },
+        },
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(payload),
+        json: async () => payload,
+      };
+    }
+
+    if (method === 'GetConversation') {
+      const payload = {
+        conversation: {
+          id: body.conversationId,
+          state: { runState: 'RUN_STATE_RUNNING' },
+        },
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(payload),
+        json: async () => payload,
+      };
+    }
+
+    throw new Error(`Unexpected mock method: ${method}`);
+  };
+  return { fetchImpl, calls };
+}
+
+test('runtime-config seeds structured forkestrator defaults', () => {
+  const tmp = makeTempDir('ctxu8-cfg-');
+  const configPath = path.join(tmp, 'config.json');
+  const { config } = ensureUserConfig({ configPath });
+  assert.equal(config.forkestrator.enabled, true);
+  assert.equal(config.forkestrator.defaultGateMode, 'auto');
+  assert.equal(config.forkestrator.maxPhases, 12);
+  assert.equal(config.forkestrator.defaultModel, 'gemini-4-neon-medium');
+  assert.equal(config.forkestrator.snapshotHandoff, true);
+  assert.equal(config.forkestrator.autoArchiveOnClose, false);
+
+  const loaded = getForkestratorConfig({ configPath });
+  assert.equal(loaded.defaultGateMode, 'auto');
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('agy conversation create fixes provenance check and supports --group', async () => {
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const res = await runConversation({
+    subaction: 'create',
+    title: 'Phase 2',
+    group: 'my-group-123',
+    model: 'gemini-4-neon-medium',
+    models: [{ id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' }],
+    prompt: `Read /tmp/brain/${originId}/plan.md and continue.`,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    quiet: true,
+    fetchImpl,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: originId,
+      ANTIGRAVITY_PROJECT_ID: 'proj-1',
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.groupId, 'my-group-123');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].method, 'CreateConversation');
+  // Provenance MUST be prepended even though originId appears inside a file path in the prompt
+  assert.match(calls[0].body.prompt[0].text, /^\[Spawned from conversation aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
+  assert.equal(calls[1].method, 'UpdateConversation');
+  assert.equal(calls[1].body.annotations.conversationGroupId, 'my-group-123');
+});
+
+test('fork init -> next -> idempotency -> depth cap -> search -> close -> prune lifecycle', async () => {
+  const tmp = makeTempDir('ctxu8-fork-life-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000000';
+  const models = [
+    {
+      id: 'gemini-4-neon-medium',
+      name: 'Gemini 4 Neon (Medium)',
+      baseId: 'gemini-4-neon',
+      thinking: 'medium',
+    },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: originId,
+      ANTIGRAVITY_PROJECT_ID: 'proj-1',
+    },
+  };
+
+  // 1. Init
+  const initRes = await runFork({
+    ...parseForkArgs(['init', '--title', 'UI Migration', '--phases', '2', '--group', 'ui-mig-1']),
+    ...common,
+  });
+  assert.equal(initRes.ok, true);
+  assert.equal(initRes.groupId, 'ui-mig-1');
+  assert.equal(initRes.stampedOrigin, true);
+  assert.ok(fs.existsSync(initRes.paths.manifestPath));
+  assert.ok(fs.existsSync(initRes.paths.specPath));
+  assert.ok(fs.existsSync(initRes.paths.handoffPath));
+  assert.ok(fs.existsSync(path.join(initRes.paths.sessionsDir, `00-${originId}.json`)));
+
+  // 2. Next (Phase 1)
+  const p1Res = await runFork({
+    ...parseForkArgs([
+      'next',
+      'ui-mig-1',
+      '--subtitle',
+      'Core Nav',
+      '--summary',
+      'Master spec ready',
+      '--discoveries',
+      'Use workspace inherit for worktree workers.',
+    ]),
+    ...common,
+  });
+  assert.equal(p1Res.ok, true);
+  assert.equal(p1Res.phase, 1);
+  assert.ok(p1Res.snapshotPath && fs.existsSync(p1Res.snapshotPath));
+  assert.ok(fs.existsSync(path.join(initRes.paths.sessionsDir, `01-${p1Res.conversationId}.json`)));
+  const handoffText = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+  assert.match(handoffText, /Use workspace inherit for worktree workers/);
+
+  // Verify CreateConversation got Forkestrator header + tags + UpdateConversation got groupId
+  const createCall = calls.find((c) => c.method === 'CreateConversation');
+  assert.ok(createCall);
+  assert.match(createCall.body.prompt[0].text, /^\[Forkestrator group=ui-mig-1 phase=1\/2/);
+  assert.ok(createCall.body.tags.includes('fork:ui-mig-1'));
+  const groupUpdate = calls.find(
+    (c) => c.method === 'UpdateConversation' && c.body.conversationId === p1Res.conversationId,
+  );
+  assert.equal(groupUpdate.body.annotations.conversationGroupId, 'ui-mig-1');
+
+  // 3. Idempotency lock: re-spawning phase 1 without --force must fail
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['next', 'ui-mig-1', '--phase', '1']),
+        ...common,
+      }),
+    /already spawned/i,
+  );
+
+  // 4. Mark Phase 1 running via session-guard hook helper
+  const hookRes = syncForkestratorPhaseRunning(
+    p1Res.conversationId,
+    `[Forkestrator group=ui-mig-1 phase=1/2]`,
+    1700000000,
+    { forkestratorDir: baseDir, hasTranscriptFile: false },
+  );
+  assert.equal(hookRes?.updated, true);
+  const afterHook = JSON.parse(fs.readFileSync(initRes.paths.manifestPath, 'utf8'));
+  assert.equal(afterHook.phases.find((p) => p.phase === 1).status, 'running');
+
+  // 5. Next (Phase 2)
+  const p2Res = await runFork({
+    ...parseForkArgs(['next', 'ui-mig-1', '--subtitle', 'Final QA']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p1Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(p2Res.phase, 2);
+
+  // 6. Depth cap: Phase 3 exceeds totalPhases (2)
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['next', 'ui-mig-1']),
+        ...common,
+      }),
+    /exceeds chain limit/i,
+  );
+
+  // 7. Search finds discoveries in handoff.md
+  const searchRes = await runFork({
+    ...parseForkArgs(['search', 'worktree workers']),
+    ...common,
+  });
+  assert.equal(searchRes.count, 1);
+  assert.equal(searchRes.matches[0].groupId, 'ui-mig-1');
+
+  // 8. Close preserves artifacts and optionally archives
+  const closeRes = await runFork({
+    ...parseForkArgs(['close', 'ui-mig-1', '--archive', '--summary', 'All 2 phases green']),
+    ...common,
+  });
+  assert.equal(closeRes.ok, true);
+  assert.equal(closeRes.manifest.status, 'completed');
+  assert.equal(closeRes.archived.length, 3);
+  assert.ok(fs.existsSync(initRes.paths.handoffPath));
+
+  // 9. Prune dry-run vs real prune
+  const dryPrune = await runFork({
+    ...parseForkArgs(['prune', '--group', 'ui-mig-1', '--dry-run']),
+    ...common,
+  });
+  assert.equal(dryPrune.count, 1);
+  assert.ok(fs.existsSync(initRes.paths.groupDir));
+
+  const realPrune = await runFork({
+    ...parseForkArgs(['prune', '--group', 'ui-mig-1']),
+    ...common,
+  });
+  assert.equal(realPrune.count, 1);
+  assert.equal(fs.existsSync(initRes.paths.groupDir), false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork next in gated mode creates idle conversation and writes pending prompt', async () => {
+  const tmp = makeTempDir('ctxu8-fork-gated-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const models = [
+    {
+      id: 'gemini-4-neon-medium',
+      name: 'Gemini 4 Neon (Medium)',
+      baseId: 'gemini-4-neon',
+      thinking: 'medium',
+    },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Gated Rollout', '--phases', '2', '--gate', 'gated', '--group', 'gated-1']),
+    ...common,
+  });
+
+  const nextRes = await runFork({
+    ...parseForkArgs(['next', 'gated-1']),
+    ...common,
+  });
+  assert.equal(nextRes.gateMode, 'gated');
+  const createCall = calls.find((c) => c.method === 'CreateConversation');
+  assert.equal(createCall.body.prompt, undefined);
+  assert.ok(fs.existsSync(path.join(nextRes.paths.sessionsDir, '01-pending-prompt.md')));
+
+  // markForkestratorSessionRunning also works via CLI export
+  const marked = markForkestratorSessionRunning(nextRes.conversationId, { baseDir });
+  assert.equal(marked?.updated, true);
+
+  // session-guard evaluate() integration invokes syncForkestratorPhaseRunning without blocking
+  const evalRes = evaluate(
+    {
+      conversationId: nextRes.conversationId,
+      lastUserInput: '[Forkestrator group=gated-1 phase=1/2]\nFollow gemini-orchestrator',
+      modelName: 'gemini-4-neon-medium',
+      invocationNum: 1,
+    },
+    { configPath, forkestratorDir: baseDir, statePath: path.join(tmp, 'sg-state.json') },
+  );
+  assert.deepEqual(evalRes, {});
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
