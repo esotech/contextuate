@@ -75,16 +75,35 @@ export function resolveDefaultModel({ models = null, agyBin = 'agy', env = proce
   );
   if (anyNeonMedium) return anyNeonMedium.id;
 
-  const anyGeminiMedium = catalog.find(
-    (m) => m.id.toLowerCase().startsWith('gemini-') && m.thinking === 'medium',
+  const anyHeliumHigh = catalog.find(
+    (m) => m.id.toLowerCase().includes('helium') && m.thinking === 'high',
   );
-  if (anyGeminiMedium) return anyGeminiMedium.id;
+  if (anyHeliumHigh) return anyHeliumHigh.id;
+
+  const anySafeGeminiMedium = catalog.find(
+    (m) =>
+      m.id.toLowerCase().startsWith('gemini-') &&
+      !/carbon|orchestrator/i.test(m.id) &&
+      m.thinking === 'medium',
+  );
+  if (anySafeGeminiMedium) return anySafeGeminiMedium.id;
 
   return 'gemini-4-neon-medium';
 }
 
+function normalizeModelQuery(rawModel) {
+  return String(rawModel || '')
+    .trim()
+    .replace(/\bgemini-4-helium\b/gi, 'gemini-helium')
+    .replace(/\bgemini\s+4\s+helium\b/gi, 'gemini helium');
+}
+
+function defaultThinkingForModel(idOrQuery) {
+  return /helium/i.test(String(idOrQuery || '')) ? 'high' : 'medium';
+}
+
 export function resolveModelSpec(modelInput, thinkingInput = '', { models = null, agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
-  const rawModel = String(modelInput || '').trim();
+  const rawModel = normalizeModelQuery(modelInput);
   const rawThinking = String(thinkingInput || '').trim().toLowerCase();
   if (!rawModel && !rawThinking) return '';
 
@@ -103,7 +122,12 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
   }
 
   if (!catalog.length) {
-    if (rawModel && rawThinking && !THINKING_SUFFIX_RE.test(rawModel)) {
+    if (!rawModel) return '';
+    if (/orchestrator/i.test(rawModel)) return rawModel;
+    if (rawThinking) {
+      if (THINKING_SUFFIX_RE.test(rawModel)) {
+        return rawModel.replace(THINKING_SUFFIX_RE, `-${rawThinking}`);
+      }
       return `${rawModel}-${rawThinking}`;
     }
     return rawModel;
@@ -118,31 +142,53 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
 
   // 2. If exact ID matched but caller supplied a different --thinking, swap baseId + thinking
   if (exact && rawThinking) {
+    const exactBase = String(exact.baseId || '').toLowerCase();
     const swapped = catalog.find(
-      (m) => m.baseId.toLowerCase() === exact.baseId.toLowerCase() && m.thinking === rawThinking,
+      (m) => String(m.baseId || '').toLowerCase() === exactBase && m.thinking === rawThinking,
     );
     if (swapped) return swapped.id;
   }
 
   // 3. Match by baseId, substring of id, or substring of label + optional thinking filter
   const candidates = catalog.filter((m) => {
+    const idLower = String(m.id || '').toLowerCase();
+    const baseLower = String(m.baseId || '').toLowerCase();
+    const labelLower = String(m.label || '').toLowerCase();
     const modelOk =
       !qModel ||
-      m.id.toLowerCase() === qModel ||
-      m.baseId.toLowerCase() === qModel ||
-      m.id.toLowerCase().includes(qModel) ||
-      m.label.toLowerCase().includes(qModel);
+      idLower === qModel ||
+      baseLower === qModel ||
+      idLower.includes(qModel) ||
+      labelLower.includes(qModel);
     const thinkingOk = !rawThinking || m.thinking === rawThinking;
     return modelOk && thinkingOk;
   });
 
   if (candidates.length === 1) return candidates[0].id;
   if (candidates.length > 1) {
-    // Prefer exact baseId match, then shortest id
-    const baseExact = candidates.find((m) => m.baseId.toLowerCase() === qModel);
-    if (baseExact) return baseExact.id;
-    candidates.sort((a, b) => a.id.length - b.id.length);
-    return candidates[0].id;
+    const baseExactMatches = candidates.filter((m) => String(m.baseId || '').toLowerCase() === qModel);
+    const pool = baseExactMatches.length ? baseExactMatches : candidates;
+    // Bare "orchestrator" query: prefer Neon planner over Carbon to avoid accidental Carbon burn.
+    if (pool.every((m) => /orchestrator/i.test(m.id))) {
+      const neonOrch = pool.find((m) => /neon/i.test(m.id));
+      if (neonOrch) return neonOrch.id;
+    }
+    // Thinking-only query (no model specified): prefer Neon deterministically over catalog order.
+    if (!qModel) {
+      const neonMatch = pool.find((m) => /neon/i.test(m.id));
+      if (neonMatch) return neonMatch.id;
+    }
+    if (!rawThinking) {
+      const preferred = pool.filter(
+        (m) => m.thinking === defaultThinkingForModel(m.baseId || qModel),
+      );
+      if (preferred.length) {
+        preferred.sort((a, b) => a.id.length - b.id.length);
+        return preferred[0].id;
+      }
+    }
+    pool.sort((a, b) => a.id.length - b.id.length);
+    return pool[0].id;
   }
 
   const available = catalog.map((m) => m.id).join(', ');
@@ -1124,7 +1170,8 @@ async function handleCreate(opts) {
 
   let promptText = readPromptText(opts);
   if (promptText) {
-    if (!opts.noProvenance && cfg.currentConversationId && !promptText.includes(cfg.currentConversationId)) {
+    const hasProvenanceHeader = /^\s*\[(?:Spawned|Copied) from conversation\b/i.test(promptText);
+    if (!opts.noProvenance && cfg.currentConversationId && !hasProvenanceHeader) {
       const provenance = buildProvenanceHeader({
         verb: 'Spawned from',
         conversationId: cfg.currentConversationId,
@@ -1139,10 +1186,20 @@ async function handleCreate(opts) {
   }
 
   const res = await callConversationService('CreateConversation', payload, opts);
-  const conv = res.conversation || res;
+  let conv = res.conversation || res;
+  const requestedGroup = typeof opts.group === 'string' && opts.group.trim() ? opts.group.trim() : '';
+  if (requestedGroup && conv?.id) {
+    const upd = await callConversationService(
+      'UpdateConversation',
+      { conversationId: conv.id, annotations: { conversationGroupId: requestedGroup } },
+      opts,
+    );
+    conv = upd.conversation || conv;
+  }
   const url = formatConversationUrl(conv.id);
   const markdownLink = formatConversationLink(conv, opts.title);
   const effectiveProjectId = conv.metadata?.projectId || projectId || null;
+  const effectiveGroupId = conv.annotations?.conversationGroupId || requestedGroup || null;
   const source = buildSessionMetadata({
     conversationId: cfg.currentConversationId,
     projectId: cfg.currentProjectId,
@@ -1154,6 +1211,7 @@ async function handleCreate(opts) {
     `Link:    ${markdownLink}`,
     `Project: ${resolvedProject.name ? `${resolvedProject.name} (${effectiveProjectId || 'none'})` : effectiveProjectId || '(none)'}`,
   ];
+  if (effectiveGroupId) lines.push(`Group:   ${effectiveGroupId}`);
   if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
   if (source?.conversationId) {
     lines.push(
@@ -1167,6 +1225,7 @@ async function handleCreate(opts) {
     conversationId: conv.id,
     projectId: effectiveProjectId,
     projectName: resolvedProject.name || null,
+    groupId: effectiveGroupId,
     model: resolvedModel || null,
     url,
     markdownLink,
@@ -1468,7 +1527,7 @@ Subcommands:
   find <query|uuid>   Find by exact UUID or ranked name/summary (--all, --closest, --limit)
                       Issues a 5-minute single-use confirmToken for safe delete
   get <query|uuid>    Find + fetch full conversation metadata and runState
-  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --prompt, --prompt-file, --no-provenance)
+  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --group, --prompt, --prompt-file, --no-provenance)
   update <query|uuid> Find + update annotations (--title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group)
   archive <query|id>  Shortcut for: update <query|id> --archive
   unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived

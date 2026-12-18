@@ -50,12 +50,14 @@ const ORCHESTRATOR_NEGATED_RE =
   /\b(?:without|no|not|never|skip|avoid|don['’]?t)\s+(?:use\s+|using\s+|invoke\s+|invoking\s+)?[`"'(*]*\/?gemini-orchestrator\b[`"')*]*/gi;
 const ORCHESTRATOR_RE = /(?<![\w.:/-])\/?gemini-orchestrator(?![\w/-])/i;
 const FANOUT_CMD_RE = /(?:^|\s)\/(teamwork|swarm)(?=\s|$)/i;
+const CARBON_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon))/i;
 const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
-const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|xhigh)/i;
+const HIGH_BURN_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon)|neon.*(?:high|xhigh)|opus.*(?:medium|high|xhigh))/i;
 const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
 const GUARD_PROTECTED_CLI_RE =
   /\b(?:contextuate|ctxu8)(?:\.mjs|\.cmd)?\s+(?:config\b|hooks\s+uninstall\b)/i;
+const FORKESTRATOR_HEADER_RE = /\[Forkestrator\s+group=([a-zA-Z0-9._-]+)/;
 
 function isCarbonHighModel(modelName) {
   return CARBON_HIGH_RE.test(String(modelName || ''));
@@ -627,7 +629,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
 
   if (!isFanoutGuardEnabled(cfg)) return { decision: 'allow' };
   const parentModel = String(payload.modelName || '').trim();
-  const parentIsCarbon = /carbon/i.test(parentModel);
+  const parentIsCarbon = CARBON_MODEL_RE.test(parentModel);
 
   if (name === 'invoke_subagent') {
     const reqModel = String(args.Model || 'inherit').trim().toLowerCase();
@@ -638,8 +640,8 @@ function evaluatePreToolUse(payload, cfg = {}) {
           `Quota guard: parent session is on ${parentModel}. ` +
           `Do not spawn invoke_subagent with Model="${reqModel || 'inherit'}" (silently inherits Carbon). ` +
           `Re-invoke with Model="flash" (or "flash_lite" for trivial lookups), OR use ` +
-          `swarm(action="add", model="gemini-4-hydrogen-high") / swarm(action="add", model="gemini-4-neon-medium") ` +
-          `when you need a specific Gemini 4 model pinned.`,
+          `swarm(action="add", model="gemini-helium-high") / swarm(action="add", model="gemini-4-neon-medium") ` +
+          `when you need a specific Gemini model pinned.`,
       };
     }
     return { decision: 'allow' };
@@ -649,7 +651,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
     const rawModel = String(args.model || '').trim();
     const isInherit = !rawModel || rawModel.toLowerCase() === 'inherit';
     const effectiveModel = isInherit ? parentModel : rawModel;
-    const effectiveIsCarbon = /carbon/i.test(effectiveModel);
+    const effectiveIsCarbon = CARBON_MODEL_RE.test(effectiveModel);
 
     if (effectiveIsCarbon) {
       const detail = isInherit
@@ -659,13 +661,67 @@ function evaluatePreToolUse(payload, cfg = {}) {
         decision: 'deny',
         reason:
           `Quota guard: ${detail} ` +
-          `Explicitly pin model="gemini-4-hydrogen-high" (cheapest for code/tests) or "gemini-4-neon-medium" for swarm workers.`,
+          `Explicitly pin model="gemini-helium-high" (fastest/cheapest for code & tests) or "gemini-4-neon-medium" for swarm workers.`,
       };
     }
     return { decision: 'allow' };
   }
 
   return { decision: 'allow' };
+}
+
+export function syncForkestratorPhaseRunning(convId, userInput, nowTs, options = {}) {
+  try {
+    const id = String(convId || '').trim();
+    if (!id || id === 'ephemeral') return null;
+    const baseDir =
+      (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim() ||
+      path.join(os.homedir(), '.contextuate', 'forkestrator');
+    if (!fs.existsSync(baseDir)) return null;
+
+    const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
+    const candidateDirs = [];
+    if (headerMatch) {
+      candidateDirs.push(headerMatch[1]);
+    } else if (!options.hasTranscriptFile) {
+      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) candidateDirs.push(entry.name);
+      }
+    } else {
+      return null;
+    }
+
+    for (const dirName of candidateDirs) {
+      const groupDir = path.join(baseDir, dirName);
+      const manifestPath = path.join(groupDir, 'manifest.json');
+      if (!fs.existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (!manifest || manifest.status !== 'active' || !Array.isArray(manifest.phases)) continue;
+      const phase = manifest.phases.find((p) => p && p.sessionId === id);
+      if (!phase) continue;
+      if (phase.status !== 'spawned' && phase.status !== 'gated') {
+        return { groupId: manifest.groupId, phase: phase.phase, updated: false };
+      }
+
+      const iso = new Date((Number.isFinite(nowTs) ? nowTs : Date.now() / 1000) * 1000).toISOString();
+      phase.status = 'running';
+      phase.startedAt = phase.startedAt || iso;
+      manifest.updatedAt = iso;
+      const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpManifest, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmpManifest, manifestPath);
+
+      const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const pad = String(Math.max(0, Math.trunc(Number(phase.phase) || 0))).padStart(2, '0');
+      const ledgerPath = path.join(groupDir, 'sessions', `${pad}-${safeId}.json`);
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      const tmpLedger = `${ledgerPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpLedger, JSON.stringify(phase, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmpLedger, ledgerPath);
+      return { groupId: manifest.groupId, phase: phase.phase, updated: true };
+    }
+  } catch {}
+  return null;
 }
 
 export function evaluate(payload, options = {}) {
@@ -725,6 +781,13 @@ export function evaluate(payload, options = {}) {
   const statePath = options.statePath || defaultStatePath();
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
+
+  if (payload.conversationId) {
+    syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
+      forkestratorDir: options.forkestratorDir,
+      hasTranscriptFile,
+    });
+  }
 
   // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.
   if (forkCmd.matched) {
@@ -918,8 +981,8 @@ export function evaluate(payload, options = {}) {
               `Running /${fanoutCmd} on Carbon High or Neon High — or without explicit worker model pinning — ` +
               `can burn a weekly quota in a single session.\n\n` +
               `Recommended instead:\n` +
-              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Hydrogen/Neon, and uses artifact-first handoffs).\n` +
-              `- Or explicitly pin worker models (e.g. gemini-4-hydrogen-high) and wave caps in your prompt.\n\n` +
+              `- Start on Gemini 4 Neon (Low or Medium) and invoke /gemini-orchestrator (caps at <= 3 concurrent workers, pins execution workers to Helium/Neon, and uses artifact-first handoffs).\n` +
+              `- Or explicitly pin worker models (e.g. gemini-helium-high) and wave caps in your prompt.\n\n` +
               `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
               `!fork ${shortConvId(convId)}`
           );
@@ -955,7 +1018,7 @@ export function evaluate(payload, options = {}) {
               `silently multiplying Carbon (High) across every spawned agent and burning weekly quota at breakneck speed.\n\n` +
               `Recommended instead:\n` +
               `- Switch the main thread to Gemini 4 Neon (Low) or Neon (Medium) and use /gemini-orchestrator.\n` +
-              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Hydrogen / Neon.\n\n` +
+              `- Let the orchestrator delegate a single bounded Carbon (High) planning/audit pass that writes an artifact, then execute on Helium / Neon.\n\n` +
               `Resend (or prefix !force) to proceed anyway, or open a fresh thread and paste:\n\n` +
               `!fork ${shortConvId(convId)}`
           );

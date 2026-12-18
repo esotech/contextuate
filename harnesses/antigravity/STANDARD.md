@@ -41,6 +41,6 @@ Running `agy remote-control stop` directly inside an active Remote Control turn 
 
 Antigravity surfaces maintain separate local conversation stores (`~/.gemini/antigravity/` for the desktop app vs. `~/.gemini/antigravity-cli/` for `agy` CLI and Remote Control web). All `ctxu8 agy conversation` subcommands (`models`, `list`, `find`, `get`, `create`, `update`, `archive`, `unarchive`, `delete`, `copy`) call the calling session's `$ANTIGRAVITY_LS_ADDRESS` `ConversationService`, keeping sessions on the active surface without cross-surface orphaning:
 
-- **Model + thinking resolution:** `create` and `copy` resolve `--model` + `--thinking` (`--effort`) dynamically against `agy models` and default to `gemini-4-neon-medium` (or `$AGY_DEFAULT_MODEL`).
+- **Model + thinking resolution:** `create` and `copy` resolve `--model` + `--thinking` (`--effort`) dynamically against `agy models`, default to `gemini-4-neon-medium` (or `$AGY_DEFAULT_MODEL`), use family-default thinking when `--thinking` is omitted (`helium` -> `high`; `neon`/`carbon`/`hydrogen` -> `medium`), and normalize accidental `gemini-4-helium*` aliases to `gemini-helium*`.
 - **Delete confirmation nonce:** `delete` requires a single-use, 5-minute `--confirm <token>` issued by `find` or an unconfirmed `delete` preview (stored mode `0600` in `~/.cache/antigravity/conversation-confirm.json`).
 - **Antigravity-only skills:** `harnesses/antigravity/skills/ctxu8-agy-conversations/` and `harnesses/antigravity/skills/ctxu8-agy-daemon/`.
