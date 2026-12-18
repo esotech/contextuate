@@ -34,6 +34,8 @@ gemini-helium-xhigh            Gemini Helium (XHigh)
 gemini-helium-medium           Gemini Helium (Medium)
 gemini-helium-low              Gemini Helium (Low)
 gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon   Orchestrator (Neon)
+gemini-pro-orchestrator        Orchestrator (Carbon)
 claude-opus-5-5-high           Claude Opus 5.5 (High)
 `;
 
@@ -133,7 +135,7 @@ test('conversation subcommand is registered on agy CLI', () => {
 
 test('parseAgyModelsOutput and resolveModelSpec handle model + thinking resolution and default', () => {
   const catalog = parseAgyModelsOutput(SAMPLE_MODELS_RAW);
-  assert.equal(catalog.length, 11);
+  assert.equal(catalog.length, 13);
   assert.equal(catalog[0].id, 'gemini-4-neon-high');
   assert.equal(catalog[0].thinking, 'high');
   assert.equal(catalog[0].baseId, 'gemini-4-neon');
@@ -156,6 +158,10 @@ test('parseAgyModelsOutput and resolveModelSpec handle model + thinking resoluti
   assert.equal(resolveModelSpec('helium', 'medium', { models: catalog }), 'gemini-helium-medium');
   assert.equal(resolveModelSpec('gemini-4-helium-high', '', { models: catalog }), 'gemini-helium-high');
   assert.equal(resolveModelSpec('gemini-4-helium', 'xhigh', { models: catalog }), 'gemini-helium-xhigh');
+  assert.equal(resolveModelSpec('orchestrator', '', { models: catalog }), 'gemini-pro-orchestrator-neon');
+  assert.equal(resolveModelSpec('', 'high', { models: catalog }), 'gemini-4-neon-high');
+  assert.equal(resolveModelSpec('gemini-4-neon-medium', 'high', { models: [] }), 'gemini-4-neon-high');
+  assert.equal(resolveModelSpec('gemini-pro-orchestrator-neon', 'medium', { models: [] }), 'gemini-pro-orchestrator-neon');
   assert.equal(resolveModelSpec('opus', 'high', { models: catalog }), 'claude-opus-5-5-high');
   assert.throws(() => resolveModelSpec('nonexistent-model', 'high', { models: catalog }), /Could not resolve model/);
 });

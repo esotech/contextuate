@@ -75,10 +75,18 @@ export function resolveDefaultModel({ models = null, agyBin = 'agy', env = proce
   );
   if (anyNeonMedium) return anyNeonMedium.id;
 
-  const anyGeminiMedium = catalog.find(
-    (m) => m.id.toLowerCase().startsWith('gemini-') && m.thinking === 'medium',
+  const anyHeliumHigh = catalog.find(
+    (m) => m.id.toLowerCase().includes('helium') && m.thinking === 'high',
   );
-  if (anyGeminiMedium) return anyGeminiMedium.id;
+  if (anyHeliumHigh) return anyHeliumHigh.id;
+
+  const anySafeGeminiMedium = catalog.find(
+    (m) =>
+      m.id.toLowerCase().startsWith('gemini-') &&
+      !/carbon|orchestrator/i.test(m.id) &&
+      m.thinking === 'medium',
+  );
+  if (anySafeGeminiMedium) return anySafeGeminiMedium.id;
 
   return 'gemini-4-neon-medium';
 }
@@ -114,7 +122,12 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
   }
 
   if (!catalog.length) {
-    if (rawModel && rawThinking && !THINKING_SUFFIX_RE.test(rawModel)) {
+    if (!rawModel) return '';
+    if (/orchestrator/i.test(rawModel)) return rawModel;
+    if (rawThinking) {
+      if (THINKING_SUFFIX_RE.test(rawModel)) {
+        return rawModel.replace(THINKING_SUFFIX_RE, `-${rawThinking}`);
+      }
       return `${rawModel}-${rawThinking}`;
     }
     return rawModel;
@@ -129,28 +142,42 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
 
   // 2. If exact ID matched but caller supplied a different --thinking, swap baseId + thinking
   if (exact && rawThinking) {
+    const exactBase = String(exact.baseId || '').toLowerCase();
     const swapped = catalog.find(
-      (m) => m.baseId.toLowerCase() === exact.baseId.toLowerCase() && m.thinking === rawThinking,
+      (m) => String(m.baseId || '').toLowerCase() === exactBase && m.thinking === rawThinking,
     );
     if (swapped) return swapped.id;
   }
 
   // 3. Match by baseId, substring of id, or substring of label + optional thinking filter
   const candidates = catalog.filter((m) => {
+    const idLower = String(m.id || '').toLowerCase();
+    const baseLower = String(m.baseId || '').toLowerCase();
+    const labelLower = String(m.label || '').toLowerCase();
     const modelOk =
       !qModel ||
-      m.id.toLowerCase() === qModel ||
-      m.baseId.toLowerCase() === qModel ||
-      m.id.toLowerCase().includes(qModel) ||
-      m.label.toLowerCase().includes(qModel);
+      idLower === qModel ||
+      baseLower === qModel ||
+      idLower.includes(qModel) ||
+      labelLower.includes(qModel);
     const thinkingOk = !rawThinking || m.thinking === rawThinking;
     return modelOk && thinkingOk;
   });
 
   if (candidates.length === 1) return candidates[0].id;
   if (candidates.length > 1) {
-    const baseExactMatches = candidates.filter((m) => m.baseId.toLowerCase() === qModel);
+    const baseExactMatches = candidates.filter((m) => String(m.baseId || '').toLowerCase() === qModel);
     const pool = baseExactMatches.length ? baseExactMatches : candidates;
+    // Bare "orchestrator" query: prefer Neon planner over Carbon to avoid accidental Carbon burn.
+    if (pool.every((m) => /orchestrator/i.test(m.id))) {
+      const neonOrch = pool.find((m) => /neon/i.test(m.id));
+      if (neonOrch) return neonOrch.id;
+    }
+    // Thinking-only query (no model specified): prefer Neon deterministically over catalog order.
+    if (!qModel) {
+      const neonMatch = pool.find((m) => /neon/i.test(m.id));
+      if (neonMatch) return neonMatch.id;
+    }
     if (!rawThinking) {
       const preferred = pool.filter(
         (m) => m.thinking === defaultThinkingForModel(m.baseId || qModel),

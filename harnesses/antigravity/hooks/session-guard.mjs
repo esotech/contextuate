@@ -50,8 +50,9 @@ const ORCHESTRATOR_NEGATED_RE =
   /\b(?:without|no|not|never|skip|avoid|don['’]?t)\s+(?:use\s+|using\s+|invoke\s+|invoking\s+)?[`"'(*]*\/?gemini-orchestrator\b[`"')*]*/gi;
 const ORCHESTRATOR_RE = /(?<![\w.:/-])\/?gemini-orchestrator(?![\w/-])/i;
 const FANOUT_CMD_RE = /(?:^|\s)\/(teamwork|swarm)(?=\s|$)/i;
+const CARBON_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon))/i;
 const CARBON_HIGH_RE = /carbon.*(?:medium|high|xhigh)/i;
-const HIGH_BURN_MODEL_RE = /(?:carbon|neon.*(?:high|xhigh)|opus)/i;
+const HIGH_BURN_MODEL_RE = /(?:carbon|gemini-pro-orchestrator(?!-neon)|neon.*(?:high|xhigh)|opus.*(?:medium|high|xhigh))/i;
 const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
 const GUARD_PROTECTED_CLI_RE =
@@ -627,7 +628,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
 
   if (!isFanoutGuardEnabled(cfg)) return { decision: 'allow' };
   const parentModel = String(payload.modelName || '').trim();
-  const parentIsCarbon = /carbon/i.test(parentModel);
+  const parentIsCarbon = CARBON_MODEL_RE.test(parentModel);
 
   if (name === 'invoke_subagent') {
     const reqModel = String(args.Model || 'inherit').trim().toLowerCase();
@@ -649,7 +650,7 @@ function evaluatePreToolUse(payload, cfg = {}) {
     const rawModel = String(args.model || '').trim();
     const isInherit = !rawModel || rawModel.toLowerCase() === 'inherit';
     const effectiveModel = isInherit ? parentModel : rawModel;
-    const effectiveIsCarbon = /carbon/i.test(effectiveModel);
+    const effectiveIsCarbon = CARBON_MODEL_RE.test(effectiveModel);
 
     if (effectiveIsCarbon) {
       const detail = isInherit

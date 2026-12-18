@@ -487,6 +487,22 @@ test('PreToolUse blocks Carbon inheritance/fan-out while allowing a single bound
     assert.equal(heliumFanout.terminationBehavior, 'terminate');
     assert.doesNotMatch(heliumFanout.injectSteps[0].errorMessage.userMessage, /high-burn tier!/);
     assert.match(heliumFanout.injectSteps[0].errorMessage.userMessage, /gemini-helium-high/);
+
+    // PreToolUse treats gemini-pro-orchestrator (Carbon) as Carbon while allowing gemini-pro-orchestrator-neon
+    const denyOrchCarbonInherit = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-pro-orchestrator',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Worker', Prompt: 'work' } },
+    });
+    assert.equal(denyOrchCarbonInherit.decision, 'deny');
+    assert.match(denyOrchCarbonInherit.reason, /silently inherits Carbon/);
+
+    const allowOrchNeonInherit = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-pro-orchestrator-neon',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Worker', Prompt: 'work' } },
+    });
+    assert.equal(allowOrchNeonInherit.decision, 'allow');
   } finally {
     fx.cleanup();
   }
