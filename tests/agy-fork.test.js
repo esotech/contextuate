@@ -373,3 +373,46 @@ test('fork next with explicit --model does not downgrade thinking to forkCfg.def
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('fork next preserves suffixed or orchestrator forkCfg.defaultModel without applying defaultThinking', async () => {
+  const tmp = makeTempDir('ctxu8-fork-cfgmodel-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ forkestrator: { defaultModel: 'gemini-pro-orchestrator-neon', defaultThinking: 'medium' } }),
+    'utf8',
+  );
+  const { fetchImpl } = makeMockFetch();
+  const models = [
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', baseId: 'gemini-pro-orchestrator-neon', thinking: null },
+    { id: 'gemini-helium-high', label: 'Gemini Helium (High)', baseId: 'gemini-helium', thinking: 'high' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: '00000000-0000-4000-8000-000000000000',
+      ANTIGRAVITY_PROJECT_ID: 'proj-1',
+    },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Orch Default', '--phases', '2', '--group', 'orch-1']),
+    ...common,
+  });
+
+  const nextRes = await runFork({
+    ...parseForkArgs(['next', 'orch-1', '--subtitle', 'Phase 1']),
+    ...common,
+  });
+  assert.equal(nextRes.ok, true);
+  assert.equal(nextRes.model, 'gemini-pro-orchestrator-neon');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

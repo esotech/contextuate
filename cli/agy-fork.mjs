@@ -572,8 +572,11 @@ async function handleNext(opts) {
     ? resolveProjectTarget(opts, env)
     : { id: manifest.projectId || resolveProjectTarget(opts, env).id, name: manifest.projectName || null };
 
-  const requestedModel = opts.model || forkCfg.defaultModel;
-  const requestedThinking = opts.thinking || (opts.model ? '' : forkCfg.defaultThinking);
+  const requestedModel = opts.model || (env.AGY_DEFAULT_MODEL || '').trim() || forkCfg.defaultModel;
+  const modelHasExplicitThinking =
+    /-(?:low|medium|high|xhigh|max)$/i.test(String(requestedModel || '')) ||
+    /orchestrator|helium/i.test(String(requestedModel || ''));
+  const requestedThinking = opts.thinking || (opts.model || modelHasExplicitThinking ? '' : forkCfg.defaultThinking);
   const resolvedModel =
     requestedModel || requestedThinking
       ? resolveModelSpec(requestedModel, requestedThinking, {
