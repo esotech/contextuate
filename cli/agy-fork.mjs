@@ -573,7 +573,7 @@ async function handleNext(opts) {
     : { id: manifest.projectId || resolveProjectTarget(opts, env).id, name: manifest.projectName || null };
 
   const requestedModel = opts.model || forkCfg.defaultModel;
-  const requestedThinking = opts.thinking || forkCfg.defaultThinking;
+  const requestedThinking = opts.thinking || (opts.model ? '' : forkCfg.defaultThinking);
   const resolvedModel =
     requestedModel || requestedThinking
       ? resolveModelSpec(requestedModel, requestedThinking, {

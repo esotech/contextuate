@@ -331,3 +331,45 @@ test('fork next in gated mode creates idle conversation and writes pending promp
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+
+test('fork next with explicit --model does not downgrade thinking to forkCfg.defaultThinking', async () => {
+  const tmp = makeTempDir('ctxu8-fork-model-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+    { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)', baseId: 'gemini-helium', thinking: 'medium' },
+    { id: 'gemini-helium-high', label: 'Gemini Helium (High)', baseId: 'gemini-helium', thinking: 'high' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: '00000000-0000-4000-8000-000000000000',
+      ANTIGRAVITY_PROJECT_ID: 'proj-1',
+    },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Helium Phase', '--phases', '2', '--group', 'helium-1']),
+    ...common,
+  });
+
+  const nextRes = await runFork({
+    ...parseForkArgs(['next', 'helium-1', '--subtitle', 'Fast Test Phase', '--model', 'gemini-helium-high']),
+    ...common,
+  });
+  assert.equal(nextRes.ok, true);
+  assert.equal(nextRes.model, 'gemini-helium-high');
+  const createCall = calls.find((c) => c.method === 'CreateConversation');
+  assert.equal(createCall.body.model, 'gemini-helium-high');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

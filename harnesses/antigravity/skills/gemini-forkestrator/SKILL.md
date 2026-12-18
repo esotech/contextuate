@@ -28,32 +28,32 @@ All state for a chain lives in `~/.contextuate/forkestrator/<groupId>/` (never i
    ```bash
    ~/.contextuate/bin/ctxu8 agy fork init --title "<Epic Title>" --phases <N> --worktree <path> --verify "<cmd>"
    ```
-2. Write the static architecture & phase breakdown to `artifacts/spec.md` and concise Phase 1 entry instructions to `artifacts/handoff.md`.
+2. Write static architecture to `artifacts/spec.md` and Phase 1 entry instructions to `artifacts/handoff.md`.
 3. Spawn Phase 1 atomically:
    ```bash
-   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Phase 1 Scope>" --prompt-file <optional>
+   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Phase 1 Scope>" [--model helium]
    ```
 
 ### Phase $k$ (Execute → Mutate Plan → Atomic Baton Pass)
-1. **Entry:** Read `artifacts/handoff.md` first (consult `artifacts/spec.md` only for static details). Verify git branch/HEAD and preconditions.
-2. **Execute:** Run Phase $k$ with `gemini-orchestrator` (solo default or bounded workers `<= 3`; in a worktree use `workspace: "inherit"` with disjoint file lists).
-3. **Phase 1 Smoke Gate:** Run a scoped end-to-end/integration smoke check in Phase 1 before scaling out Phases $2..N$ so template or wiring bugs are caught early.
-4. **Verify & Commit:** Run `contextuate debt-sweep --diff`, project tests, and Diff Critic. **If blocked or failing, STOP and report to the user** — never spawn Phase $k+1$ on broken state.
-5. **Update & Spawn Atomically:** Rewrite the Phase $k+1$ section of `artifacts/handoff.md` with newly discovered facts/guardrails, then run **`ctxu8 agy fork next`** as a **separate sequential step** (never in the same parallel tool batch as plan edits):
+1. **Entry:** Read `artifacts/handoff.md` first (`artifacts/spec.md` on demand). Verify git branch/HEAD and preconditions.
+2. **Execute:** Run Phase $k$ with `gemini-orchestrator` (solo default or bounded workers `<= 3`; in a worktree use `workspace: "inherit"` with disjoint files).
+3. **Phase 1 Smoke Gate:** Run a scoped integration smoke check in Phase 1 before scaling out Phases $2..N$.
+4. **Verify & Commit:** Run `contextuate debt-sweep --diff`, tests, and Diff Critic. **If failing, STOP and report** — never spawn Phase $k+1$ on broken state.
+5. **Update & Spawn Atomically:** Rewrite Phase $k+1$ in `artifacts/handoff.md` with newly discovered facts/guardrails, then run **`ctxu8 agy fork next`** as a **separate sequential step** (never in parallel with plan edits):
    ```bash
-   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Next Scope>" --summary "<1-line done>" --discoveries "<key guardrails>"
+   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Next Scope>" --summary "<1-line done>" --discoveries "<guardrails>"
    ```
-6. Link the newly spawned conversation (`[Phase k+1](conversation://<id>)`) in your final reply.
+6. Link the spawned conversation (`[Phase k+1](conversation://<id>)`) in your final reply.
 
 ### Final Phase (Closeout & History)
 1. Update `artifacts/handoff.md` with final verification results.
-2. Close the group (marks `completed`, preserves artifacts for `list`/`search`, optionally `--archive`s AGY threads):
+2. Close the group (marks `completed`, preserves history, optional `--archive`):
    ```bash
    ~/.contextuate/bin/ctxu8 agy fork close <groupId> --summary "<final outcome>"
    ```
 
 ## 3. Deterministic CLI Commands & Config
 
-- Inspect / search history: `ctxu8 agy fork status [groupId] [--live]`, `ctxu8 agy fork list`, `ctxu8 agy fork search "<query>"`.
-- Opt-in cleanup: `ctxu8 agy fork prune --older-than 30d [--dry-run]` or `--group <id>`.
-- User defaults in `~/.contextuate/config.json` (`forkestrator.{defaultGateMode, maxPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, requireCleanGit}`).
+- Inspect / search: `ctxu8 agy fork status [groupId] [--live]`, `ctxu8 agy fork list`, `ctxu8 agy fork search "<query>"`.
+- Cleanup: `ctxu8 agy fork prune --older-than 30d [--dry-run]` or `--group <id>`.
+- Defaults in `~/.contextuate/config.json` (`forkestrator.{defaultGateMode, maxPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, requireCleanGit}`). Pass `--model helium` (`gemini-helium-high`) for mechanical/test phases or `--model helium --thinking xhigh` for sweeps.
