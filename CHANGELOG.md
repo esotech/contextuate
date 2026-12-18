@@ -2,6 +2,14 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.3.1] - 2026-12-18
+
+### Added
+- **Bundled Antigravity skill sync (`ctxu8 hooks install|check|status|uninstall --harness antigravity`):** `cli/hooks.mjs` now copies all 4 bundled skills (`ctxu8-agy-conversations`, `ctxu8-agy-daemon`, `gemini-forkestrator`, `gemini-orchestrator`) into `~/.gemini/config/skills/<id>/` with a `.contextuate-managed.json` ownership marker, cleanly replaces dangling or Contextuate-managed symlinks, protects unmanaged user-owned skills, detects missing or drifted skill files during `check`/`status`, and removes only Contextuate-managed skills on `uninstall`.
+
+### Fixed
+- **Post-upgrade hook & skill re-sync (`cli/update-check.mjs` & `package.json` `postinstall`):** Successful interactive upgrades in `maybeCheckForUpdate` and global non-git `npm install -g` upgrades now automatically re-sync `session-guard.mjs` and all bundled Antigravity skills whenever Antigravity hooks are already installed.
+
 ## [3.3.0] - 2026-12-18
 
 ### Added

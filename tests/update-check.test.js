@@ -193,6 +193,7 @@ test('maybeCheckForUpdate runs npm install on acceptance with tarball fallback, 
       command: 'hooks',
       argv: ['hooks', 'status'],
       env: {},
+      homeDir: tmp,
       statePath,
       nowMs: 1_000_000,
       isGitCheckout: false,
@@ -255,6 +256,77 @@ test('maybeCheckForUpdate runs npm install on acceptance with tarball fallback, 
     });
     assert.equal(offRes.updateAvailable, false);
     assert.equal(offRes.prompted, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('maybeCheckForUpdate re-syncs Antigravity hooks and skills after upgrade only when already installed', async () => {
+  const tmp = makeTempDir('ctx-upd-resync-');
+  const installedHome = path.join(tmp, 'home-installed');
+  const freshHome = path.join(tmp, 'home-fresh');
+  try {
+    const fetchMock = async () => ({
+      ok: true,
+      async json() {
+        return { tag_name: 'v3.4.0', assets: [] };
+      },
+    });
+
+    // Case 1: session-guard.mjs already installed -> resync runs after npm upgrade
+    const scriptPath = path.join(installedHome, '.gemini', 'config', 'scripts', 'session-guard.mjs');
+    fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+    fs.writeFileSync(scriptPath, '// old guard\n', 'utf8');
+
+    const resyncCalls = [];
+    const stderr1 = makeBufStream();
+    const r1 = await maybeCheckForUpdate({
+      currentVersion: '3.3.0',
+      command: 'hooks',
+      argv: ['hooks', 'status'],
+      env: {},
+      homeDir: installedHome,
+      statePath: path.join(tmp, 'state-1.json'),
+      nowMs: 1_000_000,
+      isGitCheckout: false,
+      isTTY: true,
+      stderr: stderr1,
+      fetchImpl: fetchMock,
+      promptFn: async () => 'y',
+      runNpmInstall: () => {},
+      runHooksResync: (opts) => {
+        resyncCalls.push(opts.homeDir);
+      },
+    });
+    assert.equal(r1.installed, true);
+    assert.equal(r1.resyncedHooks, true);
+    assert.deepEqual(resyncCalls, [installedHome]);
+    assert.match(stderr1.text(), /Re-synced Antigravity hooks and bundled skills/);
+
+    // Case 2: session-guard.mjs not installed -> resync is NOT invoked
+    const freshCalls = [];
+    const stderr2 = makeBufStream();
+    const r2 = await maybeCheckForUpdate({
+      currentVersion: '3.3.0',
+      command: 'check-budgets',
+      argv: ['check-budgets'],
+      env: {},
+      homeDir: freshHome,
+      statePath: path.join(tmp, 'state-2.json'),
+      nowMs: 1_000_000,
+      isGitCheckout: false,
+      isTTY: true,
+      stderr: stderr2,
+      fetchImpl: fetchMock,
+      promptFn: async () => 'y',
+      runNpmInstall: () => {},
+      runHooksResync: (opts) => {
+        freshCalls.push(opts.homeDir);
+      },
+    });
+    assert.equal(r2.installed, true);
+    assert.equal(r2.resyncedHooks, false);
+    assert.deepEqual(freshCalls, []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
