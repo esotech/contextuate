@@ -449,13 +449,20 @@ test('PreToolUse blocks Carbon inheritance/fan-out while allowing a single bound
     assert.equal(denyExplicitCarbon.decision, 'deny');
     assert.match(denyExplicitCarbon.reason, /blocked for swarm workers/);
 
-    // Neon parent + explicit Hydrogen swarm worker -> allow
-    const allowHydrogenSwarm = evaluate({
+    // Neon parent + explicit Helium swarm workers (high and xhigh) -> allow
+    const allowHeliumSwarm = evaluate({
       hookEventName: 'PreToolUse',
       modelName: 'gemini-4-neon-low',
-      toolCall: { name: 'swarm', args: { action: 'add', name: 'ref', model: 'gemini-4-hydrogen-high', brief: 'refactor' } },
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'ref', model: 'gemini-helium-high', brief: 'refactor' } },
     });
-    assert.equal(allowHydrogenSwarm.decision, 'allow');
+    assert.equal(allowHeliumSwarm.decision, 'allow');
+
+    const allowHeliumXHighSwarm = evaluate({
+      hookEventName: 'PreToolUse',
+      modelName: 'gemini-4-neon-low',
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'sweep', model: 'gemini-helium-xhigh', brief: 'audit' } },
+    });
+    assert.equal(allowHeliumXHighSwarm.decision, 'allow');
 
     // Carbon parent + swarm add without explicit model (or "inherit") -> deny
     const denyCarbonSwarmInherit = evaluate({
@@ -465,6 +472,21 @@ test('PreToolUse blocks Carbon inheritance/fan-out while allowing a single bound
     });
     assert.equal(denyCarbonSwarmInherit.decision, 'deny');
     assert.match(denyCarbonSwarmInherit.reason, /silently inherit Carbon/);
+    assert.match(denyCarbonSwarmInherit.reason, /gemini-helium-high/);
+
+    // PreInvocation /swarm guard on gemini-helium-xhigh must NOT label Helium as high-burn tier
+    const heliumFanout = evaluate(
+      {
+        conversationId: 'conv-helium-xhigh-fanout',
+        invocationNum: 1,
+        modelName: 'gemini-helium-xhigh',
+        lastUserInput: '/swarm sweep tests',
+      },
+      { statePath: fx.statePath, now: fx.now },
+    );
+    assert.equal(heliumFanout.terminationBehavior, 'terminate');
+    assert.doesNotMatch(heliumFanout.injectSteps[0].errorMessage.userMessage, /high-burn tier!/);
+    assert.match(heliumFanout.injectSteps[0].errorMessage.userMessage, /gemini-helium-high/);
   } finally {
     fx.cleanup();
   }

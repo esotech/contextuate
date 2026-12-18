@@ -83,8 +83,19 @@ export function resolveDefaultModel({ models = null, agyBin = 'agy', env = proce
   return 'gemini-4-neon-medium';
 }
 
+function normalizeModelQuery(rawModel) {
+  return String(rawModel || '')
+    .trim()
+    .replace(/\bgemini-4-helium\b/gi, 'gemini-helium')
+    .replace(/\bgemini\s+4\s+helium\b/gi, 'gemini helium');
+}
+
+function defaultThinkingForModel(idOrQuery) {
+  return /helium/i.test(String(idOrQuery || '')) ? 'high' : 'medium';
+}
+
 export function resolveModelSpec(modelInput, thinkingInput = '', { models = null, agyBin = 'agy', env = process.env, execImpl = execFileSync } = {}) {
-  const rawModel = String(modelInput || '').trim();
+  const rawModel = normalizeModelQuery(modelInput);
   const rawThinking = String(thinkingInput || '').trim().toLowerCase();
   if (!rawModel && !rawThinking) return '';
 
@@ -138,11 +149,19 @@ export function resolveModelSpec(modelInput, thinkingInput = '', { models = null
 
   if (candidates.length === 1) return candidates[0].id;
   if (candidates.length > 1) {
-    // Prefer exact baseId match, then shortest id
-    const baseExact = candidates.find((m) => m.baseId.toLowerCase() === qModel);
-    if (baseExact) return baseExact.id;
-    candidates.sort((a, b) => a.id.length - b.id.length);
-    return candidates[0].id;
+    const baseExactMatches = candidates.filter((m) => m.baseId.toLowerCase() === qModel);
+    const pool = baseExactMatches.length ? baseExactMatches : candidates;
+    if (!rawThinking) {
+      const preferred = pool.filter(
+        (m) => m.thinking === defaultThinkingForModel(m.baseId || qModel),
+      );
+      if (preferred.length) {
+        preferred.sort((a, b) => a.id.length - b.id.length);
+        return preferred[0].id;
+      }
+    }
+    pool.sort((a, b) => a.id.length - b.id.length);
+    return pool[0].id;
   }
 
   const available = catalog.map((m) => m.id).join(', ');
