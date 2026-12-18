@@ -2,6 +2,15 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.3.0] - 2026-12-18
+
+### Added
+- **Gemini Forkestrator (`ctxu8 agy fork` & `gemini-forkestrator` skill, PR `#48`):** Added deterministic multi-phase session chaining for Antigravity (`init`, `next`, `status`, `list`, `search`, `close`, `prune`), storing group manifests, static `spec.md`, living `handoff.md`, and per-phase session snapshots under `~/.contextuate/forkestrator/<groupId>/` with `auto` and `gated` modes, `--group` conversation tagging, `session-guard.mjs` phase-running sync, and structured `forkestrator` defaults in `~/.contextuate/config.json`.
+- **Gemini Helium model & thinking-level support (PR `#49`):** Added full support for `gemini-helium-{low,medium,high,xhigh}` across `gemini-orchestrator/SKILL.md`, `session-guard.mjs`, `cli/agy-conversation.mjs`, and `harnesses/antigravity/STANDARD.md`, including family-default thinking selection when `--thinking` is omitted (`helium` -> `high`; `neon`/`carbon`/`hydrogen` -> `medium`), `gemini-4-helium*` alias normalization, and native Orchestrator (`Neon` planner + `Helium` executor) guidance.
+
+### Fixed
+- **Model guard & resolution edge cases (PR `#48`, PR `#49`):** Fixed `HIGH_BURN_MODEL_RE` in `session-guard.mjs` so `gemini-helium-xhigh` is not falsely flagged as high-burn, closed a `PreToolUse` blind spot for raw `gemini-pro-orchestrator` (Carbon), prevented `ctxu8 agy fork next` from downgrading explicit/suffixed/orchestrator models via `forkCfg.defaultThinking`, made bare `--model orchestrator` prefer `gemini-pro-orchestrator-neon` over Carbon, fixed offline `--thinking` suffix swapping, and prevented `resolveDefaultModel()` from falling back to Carbon.
+
 ## [3.2.6] - 2026-12-16
 
 ### Added
