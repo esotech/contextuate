@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONVERSATION_SUBCOMMAND } from './agy-conversation.mjs';
+import {
+  parseConversationArgs,
+  printConversationHelp,
+  runConversation,
+} from './agy-conversation.mjs';
+import { parseForkArgs, printForkHelp, runFork } from './agy-fork.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ENTRY = path.join(__dirname, 'contextuate.mjs');
@@ -1048,7 +1053,20 @@ Options:
   -h, --help      Show this help`),
 });
 
-registerAgySubcommand(CONVERSATION_SUBCOMMAND);
+registerAgySubcommand({
+  name: 'conversation',
+  summary: 'Manage Antigravity conversations via ConversationService (find, list, get, create, update, archive, delete, copy)',
+  parseArgs: parseConversationArgs,
+  run: runConversation,
+  printHelp: (opts) => printConversationHelp(opts?.subaction || null),
+});
+registerAgySubcommand({
+  name: 'fork',
+  summary: 'Forkestrator: deterministic multi-phase conversation chaining (init, next, status, list, search, close, prune)',
+  parseArgs: parseForkArgs,
+  run: runFork,
+  printHelp: () => printForkHelp(),
+});
 
 export function parseAgyArgs(argv) {
   if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
