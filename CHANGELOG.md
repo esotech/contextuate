@@ -2,6 +2,11 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.3.2] - 2026-12-21
+
+### Changed
+- **Forkestrator phase-prefixed thread titles (`cli/agy-fork.mjs`, PR `#55`):** Prefixed Forkestrator conversation titles with `[P0/N]` / `[Pk/N]` via `formatPhaseTitle()` so phase numbers stay visible in narrow Antigravity sidebars instead of getting truncated as trailing suffixes, stamped `annotations.title` on Phase 0 during `ctxu8 agy fork init`, and prevented double-prefixing when an explicit `--title` already carries a phase prefix.
+
 ## [3.3.1] - 2026-12-18
 
 ### Added
