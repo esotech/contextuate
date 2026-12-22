@@ -19,12 +19,6 @@ function makeFixture() {
   const now = 1_800_000_000;
   const prevContextuateCfg = process.env.CONTEXTUATE_CONFIG_PATH;
 
-  for (const key of Object.keys(process.env)) {
-    if (key.startsWith('SESSION_GUARD_')) {
-      delete process.env[key];
-    }
-  }
-  process.env.SESSION_GUARD_CONFIG_PATH = configPath;
   process.env.CONTEXTUATE_CONFIG_PATH = configPath;
 
   return {
@@ -33,6 +27,13 @@ function makeFixture() {
     statePath,
     configPath,
     now,
+    writeConfig(settings = {}) {
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({ hooks: { sessionGuard: { enabled: true, settings } } }, null, 2),
+        'utf8'
+      );
+    },
     payload({ inv = 1, userInput = 'next step', conv = 'conv-1', transcriptPath = transcript } = {}) {
       return {
         conversationId: conv,
@@ -43,7 +44,6 @@ function makeFixture() {
       };
     },
     cleanup() {
-      delete process.env.SESSION_GUARD_CONFIG_PATH;
       if (prevContextuateCfg === undefined) {
         delete process.env.CONTEXTUATE_CONFIG_PATH;
       } else {
@@ -112,7 +112,7 @@ test('stale cache 60m @ 150k defaults to non-blocking nudge and hard-stops in op
     assert.deepEqual(evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath }), {});
 
     // Opt-in block mode: hard-stops then allows 1-shot resend
-    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    fx.writeConfig({ staleCacheMode: 'block' });
     const res1 = evaluate(fx.payload({ conv: 'conv-stale-block' }), { now: fx.now, statePath: fx.statePath });
     assert.equal(res1.terminationBehavior, 'terminate');
     assert.match(res1.injectSteps[0].errorMessage.userMessage, /Stale prompt-cache guard/);
@@ -134,7 +134,7 @@ test('stale cache 120m @ 80k nudges by default and hard-stops in block mode', ()
     assert.equal(nudge.terminationBehavior, undefined);
     assert.match(nudge.injectSteps[0].systemMessage.metadata.user_markdown, /Stale prompt-cache nudge/);
 
-    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    fx.writeConfig({ staleCacheMode: 'block' });
     const res = evaluate(fx.payload({ conv: 'conv-stale2-block' }), { now: fx.now, statePath: fx.statePath });
     assert.equal(res.terminationBehavior, 'terminate');
   } finally {
@@ -183,7 +183,7 @@ test('context ceiling 250k nudges by default and hard-stops in opt-in block mode
     assert.match(nudge2.injectSteps[0].systemMessage.metadata.user_markdown, /Context ceiling nudge/);
 
     // Opt-in block mode
-    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
+    fx.writeConfig({ contextCeilingMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 20, inp: 5000, cr: 255000 });
     const res1 = evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
     assert.equal(res1.terminationBehavior, 'terminate');
@@ -211,7 +211,7 @@ test('context ceiling 250k nudges by default and hard-stops in opt-in block mode
 test('!force prefix records cooldown for subsequent normal turns', () => {
   const fx = makeFixture();
   try {
-    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
+    fx.writeConfig({ contextCeilingMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 90, createdEpoch: fx.now - 9000, inp: 5000, cr: 340000 });
     // First turn uses !force -> passes AND records stale ack + ceiling cooldown (345k + 100k = 445k)
     assert.deepEqual(
@@ -246,7 +246,7 @@ test('/compact, /btw, and force prefixes always bypass', () => {
 test('post-/compact shrink resets nudge and ceiling bands', () => {
   const fx = makeFixture();
   try {
-    process.env.SESSION_GUARD_CONTEXT_CEILING_MODE = 'block';
+    fx.writeConfig({ contextCeilingMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 20, inp: 5000, cr: 255000 });
     evaluate(fx.payload(), { now: fx.now, statePath: fx.statePath });
     evaluate(fx.payload(), { now: fx.now + 5, statePath: fx.statePath }); // ack 250k
@@ -267,7 +267,7 @@ test('post-/compact shrink resets nudge and ceiling bands', () => {
 test('skips mid-loop, subagents, and missing transcripts; reads tail of large transcripts', () => {
   const fx = makeFixture();
   try {
-    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    fx.writeConfig({ staleCacheMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 80, createdEpoch: fx.now - 9000, inp: 10000, cr: 300000, padBytes: 120_000 });
     assert.deepEqual(evaluate(fx.payload({ inv: 2 }), { now: fx.now, statePath: fx.statePath }), {});
 
@@ -305,7 +305,7 @@ test('CLI stdin malformed JSON fails open cleanly', () => {
 test('stepped tail read detects PLANNER_RESPONSE buried > 280 KB from EOF behind large trailing entries', () => {
   const fx = makeFixture();
   try {
-    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    fx.writeConfig({ staleCacheMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 90, createdEpoch: fx.now - 9000, inp: 10000, cr: 300000 });
     const trailingLine =
       JSON.stringify({ step_index: 91, type: 'GENERIC', content: 'y'.repeat(1000) }) + '\n';
@@ -592,7 +592,7 @@ test('config file overrides defaults and tamper guard handles Windows backslash 
 test('reverse !fork <id> stacks blocked prompts and attachments, ends message with !fork <id>, and injects handoff systemMessage in a new thread', () => {
   const fx = makeFixture();
   try {
-    process.env.SESSION_GUARD_STALE_CACHE_MODE = 'block';
+    fx.writeConfig({ staleCacheMode: 'block' });
     writeTranscript(fx.transcript, { stepIdx: 40, createdEpoch: fx.now - 4000, inp: 10000, cr: 160000 });
 
     const sourceId = 'a1b2c3d4-1111-2222-3333-444455556666';
