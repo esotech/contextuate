@@ -264,18 +264,20 @@ test('index-repo generates <= 8 KB codebase_index.md, updates .ignore, and insta
     assert.ok(fs.existsSync(postCheckout));
     assert.ok(fs.existsSync(path.join(tmp, '.git/hooks/post-merge')));
 
-    // Verify post-checkout regenerates index even under minimal non-login PATH (no node/contextuate)
-    writeFile(tmp, 'src/util.mjs', 'export function helperOne() {}\nexport function helperTwo() {}\nexport class DupType {}\n');
-    execFileSync('git', ['add', 'src/util.mjs'], { cwd: tmp });
-    execFileSync('git', ['commit', '-q', '-m', 'add helperTwo'], { cwd: tmp });
-    fs.unlinkSync(path.join(tmp, '.cache/codebase_index.md'));
-    execFileSync('sh', [postCheckout, 'HEAD~1', 'HEAD', '1'], {
-      cwd: tmp,
-      env: { PATH: '/usr/bin:/bin' },
-      stdio: 'ignore',
-    });
-    const rebuilt = fs.readFileSync(path.join(tmp, '.cache/codebase_index.md'), 'utf8');
-    assert.match(rebuilt, /helperTwo/);
+    // Verify post-checkout regenerates index even under minimal non-login PATH (POSIX sh)
+    if (process.platform !== 'win32') {
+      writeFile(tmp, 'src/util.mjs', 'export function helperOne() {}\nexport function helperTwo() {}\nexport class DupType {}\n');
+      execFileSync('git', ['add', 'src/util.mjs'], { cwd: tmp });
+      execFileSync('git', ['commit', '-q', '-m', 'add helperTwo'], { cwd: tmp });
+      fs.unlinkSync(path.join(tmp, '.cache/codebase_index.md'));
+      execFileSync('sh', [postCheckout, 'HEAD~1', 'HEAD', '1'], {
+        cwd: tmp,
+        env: { PATH: '/usr/bin:/bin' },
+        stdio: 'ignore',
+      });
+      const rebuilt = fs.readFileSync(path.join(tmp, '.cache/codebase_index.md'), 'utf8');
+      assert.match(rebuilt, /helperTwo/);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

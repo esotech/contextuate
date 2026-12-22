@@ -27,7 +27,7 @@ function makeTempDir(prefix = 'contextuate-agy-test-') {
 function createMockAgy(dir, { instanceName = 'devbox', failFirstStart = false } = {}) {
   const traceFile = path.join(dir, 'agy-trace.log');
   const startCounterFile = path.join(dir, 'start-count.txt');
-  const scriptPath = path.join(dir, 'mock-agy');
+  const jsPath = path.join(dir, process.platform === 'win32' ? 'mock-agy.mjs' : 'mock-agy');
   const script = `#!/usr/bin/env node
 import fs from 'node:fs';
 const args = process.argv.slice(2);
@@ -64,8 +64,13 @@ if (args[0] === 'remote-control' && args[1] === 'start') {
 }
 process.exit(0);
 `;
-  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-  return { scriptPath, traceFile };
+  fs.writeFileSync(jsPath, script, { mode: 0o755 });
+  if (process.platform === 'win32') {
+    const cmdPath = path.join(dir, 'mock-agy.cmd');
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, 'utf8');
+    return { scriptPath: cmdPath, traceFile };
+  }
+  return { scriptPath: jsPath, traceFile };
 }
 
 test('parseAgyArgs handles subcommands, flags, and validation errors', () => {
