@@ -126,6 +126,21 @@ function defaultRunNpmInstall(spec) {
   });
 }
 
+function defaultRunHooksResync({ homeDir = os.homedir(), env = process.env } = {}) {
+  const shimName = process.platform === 'win32' ? 'ctxu8.cmd' : 'ctxu8';
+  const shimPath = path.join(homeDir, '.contextuate', 'bin', shimName);
+  const bin = fs.existsSync(shimPath) ? shimPath : shimName;
+  const args = ['hooks', 'install', '--harness', 'antigravity', '--no-update-check'];
+  if (path.resolve(homeDir) !== path.resolve(os.homedir())) {
+    args.push('--home', homeDir);
+  }
+  execFileSync(bin, args, {
+    stdio: 'ignore',
+    env: { ...env, CONTEXTUATE_NO_UPDATE_CHECK: '1' },
+    ...(process.platform === 'win32' ? { shell: true } : {}),
+  });
+}
+
 async function defaultPromptFn(message, stderr) {
   const rl = readline.createInterface({ input: process.stdin, output: stderr });
   try {
@@ -146,7 +161,8 @@ export async function maybeCheckForUpdate(options = {}) {
   }
 
   const pkgRoot = options.pkgRoot || path.resolve(__dirname, '..');
-  const statePath = options.statePath || defaultUpdateStatePath(os.homedir(), env);
+  const homeDir = options.homeDir ? path.resolve(options.homeDir) : os.homedir();
+  const statePath = options.statePath || defaultUpdateStatePath(homeDir, env);
   const nowMs = options.nowMs === undefined ? Date.now() : Number(options.nowMs);
   const intervalRaw = Number.parseInt(String(env.CONTEXTUATE_UPDATE_CHECK_INTERVAL_MS || ''), 10);
   const checkIntervalMs =
@@ -289,8 +305,22 @@ export async function maybeCheckForUpdate(options = {}) {
     }
   }
 
+  let resyncedHooks = false;
   if (installed) {
     stderr.write(`[contextuate] Updated to v${latestVersion}.\n`);
+    const agyScriptPath = path.join(homeDir, '.gemini', 'config', 'scripts', 'session-guard.mjs');
+    if (fs.existsSync(agyScriptPath)) {
+      const runHooksResync = options.runHooksResync || defaultRunHooksResync;
+      try {
+        runHooksResync({ homeDir, env });
+        resyncedHooks = true;
+        stderr.write(`[contextuate] Re-synced Antigravity hooks and bundled skills.\n`);
+      } catch {
+        stderr.write(
+          `[contextuate] Run "ctxu8 hooks install --harness antigravity" to re-sync hooks and bundled skills.\n`
+        );
+      }
+    }
   } else {
     stderr.write(
       `[contextuate] Auto-update failed. Run manually: npm install -g @esotech/contextuate@latest\n`
@@ -305,6 +335,7 @@ export async function maybeCheckForUpdate(options = {}) {
     accepted: true,
     installed,
     usedTarball,
+    resyncedHooks,
     version: latestVersion,
   };
 }
