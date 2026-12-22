@@ -232,7 +232,18 @@ test('create defaults to gemini-4-neon-medium and resolves --model + --thinking'
   assert.deepEqual(calls[0].body.prompt, [{ text: 'hello' }]);
 
   const explicit = await runConversation({
-    ...parseConversationArgs(['create', '--model', 'neon', '--thinking', 'high', '--title', 'High Test', '--quiet']),
+    ...parseConversationArgs([
+      'create',
+      '--model',
+      'neon',
+      '--thinking',
+      'high',
+      '--title',
+      'High Test',
+      '--prompt',
+      'Run high check',
+      '--quiet',
+    ]),
     fetchImpl,
     env,
     models,
@@ -455,9 +466,19 @@ test('create, copy, get, and find return clickable conversation:// markdown link
   });
   assert.deepEqual(calls[1].body.prompt, [{ text: 'Just do it' }]);
 
-  // 3. create without --prompt leaves conversation idle (no prompt injected)
+  // 3. create without --prompt rejects by default; --allow-empty explicitly creates an idle thread
+  await assert.rejects(
+    () =>
+      runConversation({
+        ...parseConversationArgs(['create', '--title', 'Blank Thread', '--quiet']),
+        fetchImpl,
+        env,
+        models,
+      }),
+    /blank conversation|initial prompt|--allow-empty/i,
+  );
   await runConversation({
-    ...parseConversationArgs(['create', '--title', 'Idle Thread', '--quiet']),
+    ...parseConversationArgs(['create', '--title', 'Idle Thread', '--allow-empty', '--quiet']),
     fetchImpl,
     env,
     models,
@@ -607,7 +628,16 @@ test('listProjects, resolveProjectSpec, and projects subcommand resolve names, f
   const models = parseAgyModelsOutput(SAMPLE_MODELS_RAW);
 
   const created = await runConversation({
-    ...parseConversationArgs(['create', '--title', 'New Beta Session', '--project', 'Beta Tools', '--quiet']),
+    ...parseConversationArgs([
+      'create',
+      '--title',
+      'New Beta Session',
+      '--project',
+      'Beta Tools',
+      '--prompt',
+      'Start Beta check',
+      '--quiet',
+    ]),
     fetchImpl,
     env,
     models,

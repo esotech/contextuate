@@ -16,7 +16,7 @@ Each individual phase executes using `gemini-orchestrator`; `gemini-forkestrator
 
 All state for a chain lives in `~/.contextuate/forkestrator/<groupId>/` (never inside Phase 0's per-conversation brain dir, which blocks peer `edit_file`):
 
-- `manifest.json` — Group metadata, `originSessionId`, `gateMode` (`auto` | `gated`), phase ledger.
+- `manifest.json` — Group metadata, `originSessionId`, `gateMode` (`auto` | `gated` Brief & Wait), phase ledger.
 - `artifacts/spec.md` — Static master architecture and phase breakdown (read on demand).
 - `artifacts/handoff.md` — Compact living handoff + active guardrails (always fits in 1 read).
 - `sessions/<NN>-<sessionId>.json` (+ `.handoff.md` snapshot at each transition).

@@ -274,13 +274,16 @@ function buildNextPhasePrompt({
   prevSessionId,
   commitSha,
   customPrompt,
+  gateMode = 'auto',
 }) {
+  const effectiveGateMode = gateMode === 'gated' ? 'gated' : 'auto';
   const lines = [
-    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
+    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} gate=${effectiveGateMode} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
     '',
     `## Forkestration Handoff — Phase ${nextPhase}/${manifest.totalPhases}: ${manifest.title}`,
     '',
     `- **Group ID:** \`${manifest.groupId}\``,
+    `- **Gate Mode:** \`${effectiveGateMode}\`${effectiveGateMode === 'gated' ? ' (Brief & Wait — approval required before execution)' : ''}`,
     `- **Living Handoff (read first):** \`${paths.handoffPath}\``,
     `- **Master Spec (reference as needed):** \`${paths.specPath}\``,
   ];
@@ -294,9 +297,22 @@ function buildNextPhasePrompt({
   if (manifest.originSessionId && manifest.originSessionId !== prevSessionId) {
     lines.push(`- **Origin Session:** [Phase 0](conversation://${manifest.originSessionId})`);
   }
+  if (effectiveGateMode === 'gated') {
+    lines.push(
+      '',
+      '### Gate Mode: Brief & Wait (Turn 1 is READ-ONLY)',
+      '1. **Do NOT execute yet:** On this first turn, do **not** edit/write files, run shell commands, spawn subagents/swarms, or advance phases (enforced by `session-guard` until the user replies).',
+      `2. Read \`${paths.handoffPath}\` (and \`${paths.specPath}\` if needed) using read-only file reads.`,
+      `3. Present a concise **Phase ${nextPhase}/${manifest.totalPhases} Gate Brief** directly in chat covering:`,
+      '   - Exact scope and planned actions for this phase',
+      '   - Verified preconditions, repo/branch/HEAD, and active guardrails',
+      '   - Any open questions, approvals, or risk boundaries',
+      '4. **Stop and ask the user for confirmation to proceed.** Once the user replies in Turn 2+, follow the Execution Rules below.',
+    );
+  }
   lines.push(
     '',
-    '### Execution Rules',
+    effectiveGateMode === 'gated' ? '### Execution Rules (After User Approval)' : '### Execution Rules',
     '1. Follow `gemini-orchestrator` and `gemini-forkestrator` for this phase.',
     `2. Read \`${paths.handoffPath}\` first; consult \`${paths.specPath}\` only for static spec details.`,
     nextPhase < manifest.totalPhases
@@ -587,7 +603,11 @@ async function handleNext(opts) {
     prevSessionId,
     commitSha,
     customPrompt,
+    gateMode,
   });
+  if (!String(fullPrompt || '').trim()) {
+    throw new Error(`Refusing to spawn Phase ${nextPhase}: generated phase prompt is empty.`);
+  }
 
   const tags = ['forkestrator', `fork:${groupId}`, `phase:${nextPhase}`];
   if (opts.tags?.length) {
@@ -655,34 +675,18 @@ async function handleNext(opts) {
   if (gitInfo.branch && !manifest.branch) manifest.branch = gitInfo.branch;
   writeJsonAtomic(paths.manifestPath, manifest);
 
-  // Barrier Step 2: Spawn next phase conversation.
-
+  // Barrier Step 2: Spawn next phase conversation (ALWAYS with a non-empty prompt —
+  // gated mode uses Brief & Wait instead of spawning a blank conversation).
   const createPayload = {
     title: phaseTitle,
     tags,
+    prompt: [{ text: fullPrompt }],
   };
   if (projectTarget.id) createPayload.projectId = projectTarget.id;
   if (resolvedModel) createPayload.model = resolvedModel;
-  if (gateMode !== 'gated') {
-    createPayload.prompt = [{ text: fullPrompt }];
-  } else {
-    writeTextAtomic(path.join(paths.sessionsDir, `${padPhase(nextPhase)}-pending-prompt.md`), fullPrompt);
-  }
 
   const res = await callConversationService('CreateConversation', createPayload, opts);
   let conv = res.conversation || res;
-  if (conv?.id) {
-    try {
-      const upd = await callConversationService(
-        'UpdateConversation',
-        { conversationId: conv.id, annotations: { conversationGroupId: groupId } },
-        opts,
-      );
-      conv = upd.conversation || conv;
-    } catch (err) {
-      if (opts.strictService) throw err;
-    }
-  }
 
   const nextEntry = {
     phase: nextPhase,
@@ -690,10 +694,13 @@ async function handleNext(opts) {
     parentSessionId: prevSessionId,
     title: phaseTitle,
     model: resolvedModel || null,
+    gateMode,
     status: gateMode === 'gated' ? 'gated' : 'spawned',
     commitSha: commitSha,
     summary: null,
     startedAt: null,
+    briefedAt: null,
+    approvedAt: null,
     spawnedAt: now,
     completedAt: null,
     handoffSnapshot: null,
@@ -708,8 +715,23 @@ async function handleNext(opts) {
   }
   manifest.updatedAt = now;
 
+  // Persist manifest + ledger immediately after CreateConversation (before UpdateConversation)
+  // so Turn-1 PreInvocation/PreToolUse hooks see the new phase without racing.
   writeJsonAtomic(paths.manifestPath, manifest);
   writeJsonAtomic(sessionLedgerPath(paths.sessionsDir, nextPhase, conv.id), nextEntry);
+
+  if (conv?.id) {
+    try {
+      const upd = await callConversationService(
+        'UpdateConversation',
+        { conversationId: conv.id, annotations: { conversationGroupId: groupId } },
+        opts,
+      );
+      conv = upd.conversation || conv;
+    } catch (err) {
+      if (opts.strictService) throw err;
+    }
+  }
 
   const url = formatConversationUrl(conv.id);
   const markdownLink = formatConversationLink(conv, phaseTitle);
@@ -723,7 +745,7 @@ async function handleNext(opts) {
   ];
   if (gateMode === 'gated') {
     lines.push(
-      `Gated:   Conversation created idle. Pending prompt saved at ${path.join(paths.sessionsDir, `${padPhase(nextPhase)}-pending-prompt.md`)}`,
+      `Gated:   Brief & Wait — Phase ${nextPhase} will summarize handoff.md in chat and pause for human approval before executing.`,
     );
   }
 
@@ -909,7 +931,7 @@ async function handleClose(opts) {
 
   const commitSha = opts.commit || gitInfo.commitSha || null;
   const closingPhases = (manifest.phases || []).filter(
-    (p) => p.status === 'running' || p.status === 'spawned',
+    (p) => p.status === 'running' || p.status === 'spawned' || p.status === 'gated',
   );
   const highestClosingPhase = closingPhases.reduce(
     (max, p) => Math.max(max, Number(p.phase) || 0),

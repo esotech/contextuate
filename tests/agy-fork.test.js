@@ -283,10 +283,12 @@ test('fork init -> next -> idempotency -> depth cap -> search -> close -> prune 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('fork next in gated mode creates idle conversation and writes pending prompt', async () => {
+test('fork next in gated mode uses Brief & Wait prompt, enforces PreToolUse read-only Turn 1, and unlocks on Turn 2', async () => {
   const tmp = makeTempDir('ctxu8-fork-gated-');
   const baseDir = path.join(tmp, 'forkestrator');
   const configPath = path.join(tmp, 'config.json');
+  const statePath = path.join(tmp, 'sg-state.json');
+  const transcriptPath = path.join(tmp, 'p1-transcript.jsonl');
   const { fetchImpl, calls } = makeMockFetch();
   const models = [
     {
@@ -318,24 +320,226 @@ test('fork next in gated mode creates idle conversation and writes pending promp
   });
   assert.equal(nextRes.gateMode, 'gated');
   const createCall = calls.find((c) => c.method === 'CreateConversation');
-  assert.equal(createCall.body.prompt, undefined);
-  assert.ok(fs.existsSync(path.join(nextRes.paths.sessionsDir, '01-pending-prompt.md')));
+  assert.ok(Array.isArray(createCall.body.prompt) && createCall.body.prompt.length === 1);
+  const kickoffPrompt = createCall.body.prompt[0].text;
+  assert.match(kickoffPrompt, /^\[Forkestrator group=gated-1 phase=1\/2 gate=gated\b/);
+  assert.match(kickoffPrompt, /Gate Mode: Brief & Wait/i);
+  assert.equal(fs.existsSync(path.join(nextRes.paths.sessionsDir, '01-pending-prompt.md')), false);
 
-  // markForkestratorSessionRunning also works via CLI export
-  const marked = markForkestratorSessionRunning(nextRes.conversationId, { baseDir });
-  assert.equal(marked?.updated, true);
+  // Turn 1: Antigravity writes step_index 0 USER_INPUT to transcript BEFORE firing PreInvocation
+  fs.writeFileSync(
+    transcriptPath,
+    JSON.stringify({
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-04-01T12:00:00Z',
+      content: kickoffPrompt,
+    }) + '\n',
+    'utf8',
+  );
 
-  // session-guard evaluate() integration invokes syncForkestratorPhaseRunning without blocking
-  const evalRes = evaluate(
+  // Turn 1 PreInvocation: keeps status='gated' and records briefedAt (does NOT unlock yet)
+  const turn1PreInv = evaluate(
     {
       conversationId: nextRes.conversationId,
-      lastUserInput: '[Forkestrator group=gated-1 phase=1/2]\nFollow gemini-orchestrator',
+      lastUserInput: kickoffPrompt,
+      transcriptPath,
       modelName: 'gemini-4-neon-medium',
       invocationNum: 1,
     },
-    { configPath, forkestratorDir: baseDir, statePath: path.join(tmp, 'sg-state.json') },
+    { configPath, forkestratorDir: baseDir, statePath },
   );
-  assert.deepEqual(evalRes, {});
+  assert.deepEqual(turn1PreInv, {});
+  let manifest = JSON.parse(fs.readFileSync(nextRes.paths.manifestPath, 'utf8'));
+  let p1 = manifest.phases.find((p) => p.phase === 1);
+  assert.equal(p1.status, 'gated');
+  assert.ok(p1.briefedAt, 'Turn 1 Brief & Wait should record briefedAt');
+  assert.equal(p1.startedAt, null);
+
+  // Turn 1 PreToolUse: mutating/execution tools are denied while gated; read_file is allowed
+  for (const blockedTool of ['write_file', 'edit_file', 'run_command', 'invoke_subagent', 'swarm']) {
+    const denyRes = evaluate(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: nextRes.conversationId,
+        toolCall: { name: blockedTool, args: blockedTool === 'run_command' ? { CommandLine: 'git status' } : {} },
+      },
+      { configPath, forkestratorDir: baseDir, statePath },
+    );
+    assert.equal(denyRes.decision, 'deny', `Expected ${blockedTool} to be denied during Brief & Wait`);
+    assert.match(denyRes.reason, /Brief & Wait/i);
+  }
+  const readAllow = evaluate(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: nextRes.conversationId,
+      toolCall: { name: 'read_file', args: { Path: nextRes.paths.handoffPath } },
+    },
+    { configPath, forkestratorDir: baseDir, statePath },
+  );
+  assert.equal(readAllow.decision, 'allow');
+
+  // Config toggle: forkGateGuard: false disables PreToolUse gate enforcement
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ hooks: { sessionGuard: { enabled: true, settings: { forkGateGuard: false } } } }),
+    'utf8',
+  );
+  const disabledGateAllow = evaluate(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: nextRes.conversationId,
+      toolCall: { name: 'edit_file', args: { Path: '/tmp/foo.js' } },
+    },
+    { configPath, forkestratorDir: baseDir, statePath },
+  );
+  assert.equal(disabledGateAllow.decision, 'allow');
+  fs.rmSync(configPath, { force: true });
+
+  // Turn 1 completes -> PLANNER_RESPONSE written to transcript
+  fs.appendFileSync(
+    transcriptPath,
+    JSON.stringify({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-04-01T12:00:05Z',
+      model: 'gemini-4-neon-medium',
+      input_tokens: 1200,
+      cache_read_tokens: 0,
+      output_tokens: 200,
+      content: 'Phase 1 Gate Brief... Want me to proceed?',
+    }) + '\n',
+    'utf8',
+  );
+
+  // Turn 2 PreInvocation: user replies -> unlocks gated -> running (sets startedAt & approvedAt)
+  const turn2PreInv = evaluate(
+    {
+      conversationId: nextRes.conversationId,
+      lastUserInput: 'Approved, go ahead with Phase 1.',
+      transcriptPath,
+      modelName: 'gemini-4-neon-medium',
+      invocationNum: 1,
+    },
+    { configPath, forkestratorDir: baseDir, statePath },
+  );
+  assert.deepEqual(turn2PreInv, {});
+  manifest = JSON.parse(fs.readFileSync(nextRes.paths.manifestPath, 'utf8'));
+  p1 = manifest.phases.find((p) => p.phase === 1);
+  assert.equal(p1.status, 'running');
+  assert.ok(p1.startedAt);
+  assert.ok(p1.approvedAt);
+
+  // Turn 2 PreToolUse: mutating tools are now allowed
+  const allowAfterApproval = evaluate(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: nextRes.conversationId,
+      toolCall: { name: 'edit_file', args: { Path: '/tmp/foo.js' } },
+    },
+    { configPath, forkestratorDir: baseDir, statePath },
+  );
+  assert.equal(allowAfterApproval.decision, 'allow');
+
+  // markForkestratorSessionRunning on already-running phase is idempotent
+  const markedAgain = markForkestratorSessionRunning(nextRes.conversationId, { baseDir });
+  assert.equal(markedAgain?.updated, false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('session-guard recovers legacy idle gated thread with pending-prompt.md even when transcript.jsonl already exists', async () => {
+  const tmp = makeTempDir('ctxu8-fork-legacy-gated-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const statePath = path.join(tmp, 'sg-state.json');
+  const transcriptPath = path.join(tmp, 'legacy-transcript.jsonl');
+  const { fetchImpl } = makeMockFetch();
+  const models = [
+    { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Legacy Gated', '--phases', '2', '--gate', 'gated', '--group', 'legacy-1']),
+    ...common,
+  });
+  const nextRes = await runFork({
+    ...parseForkArgs(['next', 'legacy-1']),
+    ...common,
+  });
+
+  // Simulate legacy v3.4.0 state: parked 01-pending-prompt.md + user sends manual first message
+  // AFTER Antigravity already created transcript.jsonl with step 0 USER_INPUT.
+  const pendingPath = path.join(nextRes.paths.sessionsDir, '01-pending-prompt.md');
+  fs.writeFileSync(
+    pendingPath,
+    '[Forkestrator group=legacy-1 phase=1/2]\nRead handoff.md and run Phase 1.',
+    'utf8',
+  );
+  fs.writeFileSync(
+    transcriptPath,
+    JSON.stringify({
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-04-01T12:00:00Z',
+      content: 'Hello is this thread broken?',
+    }) + '\n',
+    'utf8',
+  );
+
+  const res = evaluate(
+    {
+      conversationId: nextRes.conversationId,
+      lastUserInput: 'Hello is this thread broken?',
+      transcriptPath,
+      modelName: 'gemini-4-neon-medium',
+      invocationNum: 1,
+    },
+    { configPath, forkestratorDir: baseDir, statePath },
+  );
+
+  // Hook must inject the parked prompt and flip status from gated -> running!
+  assert.ok(Array.isArray(res.injectSteps) && res.injectSteps.length === 1);
+  assert.match(res.injectSteps[0].systemMessage.systemMessage, /Pending Handoff Recovered/);
+  assert.match(res.injectSteps[0].systemMessage.systemMessage, /Read handoff\.md and run Phase 1/);
+  assert.equal(fs.existsSync(pendingPath), false);
+  assert.equal(fs.existsSync(path.join(nextRes.paths.sessionsDir, '01-pending-prompt.delivered.md')), true);
+
+  const manifest = JSON.parse(fs.readFileSync(nextRes.paths.manifestPath, 'utf8'));
+  const p1 = manifest.phases.find((p) => p.phase === 1);
+  assert.equal(p1.status, 'running');
+  assert.ok(p1.startedAt);
+
+  // fork close also transitions gated phases cleanly when closed early
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Close Gated', '--phases', '2', '--gate', 'gated', '--group', 'close-gated-1']),
+    ...common,
+  });
+  await runFork({
+    ...parseForkArgs(['next', 'close-gated-1']),
+    ...common,
+  });
+  const closeRes = await runFork({
+    ...parseForkArgs(['close', 'close-gated-1', '--summary', 'Closed while gated']),
+    ...common,
+  });
+  assert.equal(closeRes.manifest.phases.find((p) => p.phase === 1).status, 'completed');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
