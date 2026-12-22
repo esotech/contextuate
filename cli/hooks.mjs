@@ -43,11 +43,13 @@ function safeRealpath(p) {
 export function isNodeInNonInteractivePath({ env, execPath = process.execPath } = {}) {
   try {
     if (process.platform === 'win32') {
-      const whereExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe');
+      const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+      const whereExe = path.join(systemRoot, 'System32', 'where.exe');
       const defaultPathext = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
+      const winSystemPath = `${path.join(systemRoot, 'System32')};${systemRoot}`;
       const probeEnv = env
         ? { PATHEXT: defaultPathext, ...env }
-        : { ...process.env, PATHEXT: defaultPathext };
+        : { PATH: winSystemPath, PATHEXT: defaultPathext };
       const out = execFileSync(whereExe, ['$PATH:node'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 2000,
