@@ -104,14 +104,23 @@ export function parseInstanceNameFromStatus(statusText) {
   return match ? match[1].trim() : '';
 }
 
+function spawnOptionsForBin(cmd, extra = {}) {
+  const isWinBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(String(cmd || ''));
+  return isWinBatch ? { ...extra, shell: true, windowsHide: true } : { ...extra, windowsHide: true };
+}
+
 function detectCurrentInstanceName(agyBin, env = process.env) {
   try {
-    const out = execFileSync(agyBin, ['remote-control', 'status'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      timeout: 5000,
-      env,
-    });
+    const out = execFileSync(
+      agyBin,
+      ['remote-control', 'status'],
+      spawnOptionsForBin(agyBin, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 5000,
+        env,
+      }),
+    );
     return parseInstanceNameFromStatus(out);
   } catch {
     return '';
@@ -268,11 +277,14 @@ export function releaseWorkerLock(lock) {
 
 function runCommandToLog(cmd, args, logFile, { env = process.env, echo = false } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
-      windowsHide: true,
-    });
+    const child = spawn(
+      cmd,
+      args,
+      spawnOptionsForBin(cmd, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+      }),
+    );
 
     const handleChunk = (chunk) => {
       const text = chunk.toString('utf8');
@@ -640,23 +652,31 @@ function launchDetachedWorker(opts, { agyBin, logFile, launcherInfo, env, homeDi
 function runStatus({ agyBin, logFile, env, quiet = false }) {
   let agyVer = 'unknown';
   try {
-    const out = execFileSync(agyBin, ['--version'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      timeout: 3000,
-      env,
-    });
+    const out = execFileSync(
+      agyBin,
+      ['--version'],
+      spawnOptionsForBin(agyBin, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 3000,
+        env,
+      }),
+    );
     agyVer = out.replace(/[\r\n]+/g, ' ').trim() || 'unknown';
   } catch {}
 
   let rcStatus = '';
   try {
-    rcStatus = execFileSync(agyBin, ['remote-control', 'status'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      timeout: 5000,
-      env,
-    }).trim();
+    rcStatus = execFileSync(
+      agyBin,
+      ['remote-control', 'status'],
+      spawnOptionsForBin(agyBin, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 5000,
+        env,
+      }),
+    ).trim();
   } catch (err) {
     rcStatus = String(err?.stdout || err?.stderr || err?.message || 'unavailable').trim();
   }
