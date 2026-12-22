@@ -1139,6 +1139,9 @@ export function parseConversationArgs(argv) {
     '--archive-source': () => {
       opts.archiveSource = true;
     },
+    '--allow-empty': () => {
+      opts.allowEmpty = true;
+    },
   };
 
   const positionals = parseSubcommandFlags(rest, {
@@ -1344,6 +1347,11 @@ async function handleCreate(opts) {
   if (opts.tags?.length) payload.tags = opts.tags;
 
   let promptText = readPromptText(opts);
+  if (!promptText && !opts.allowEmpty) {
+    throw new Error(
+      'Refusing to create a blank conversation without an initial prompt. Pass --prompt "<text>" or --prompt-file <path> (or --allow-empty if an intentionally blank thread is required).',
+    );
+  }
   if (promptText) {
     const hasProvenanceHeader = /^\s*\[(?:Spawned|Copied) from conversation\b/i.test(promptText);
     if (!opts.noProvenance && cfg.currentConversationId && !hasProvenanceHeader) {
@@ -1876,7 +1884,7 @@ Subcommands:
   find <query|uuid>   Find by exact UUID or ranked name/summary (--all, --closest, --limit)
                       Issues a 5-minute single-use confirmToken for safe delete
   get <query|uuid>    Find + fetch full conversation metadata and runState
-  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --group, --prompt, --prompt-file, --no-provenance)
+  create              Create a conversation (--project, --title, --model, --thinking/--effort, --tags, --group, --prompt, --prompt-file, --no-provenance, --allow-empty)
   update <query|uuid> Find + update annotations (--title, --archive/--unarchive, --pin/--unpin, --star/--unstar, --tags, --group/--clear-group)
   archive <query|id>  Shortcut for: update <query|id> --archive
   unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived

@@ -1109,3 +1109,73 @@ test('!fork Turn-1 systemMessage includes stamp --to-current housekeeping by def
     fx.cleanup();
   }
 });
+
+test('PreToolUse emptySessionGuard blocks spawning blank conversations without a prompt', () => {
+  const fx = makeFixture();
+  try {
+    const runPreTool = (cmd) =>
+      evaluate(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: '77778888-0000-4000-8000-000000000001',
+          toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+        },
+        { configPath: fx.configPath, statePath: fx.statePath }
+      );
+
+    // 1. ctxu8 agy conversation create without --prompt / --prompt-file is denied
+    const blankCli = runPreTool('~/.contextuate/bin/ctxu8 agy conversation create --title "Empty Thread"');
+    assert.equal(blankCli.decision, 'deny');
+    assert.match(blankCli.reason, /Empty session guard/i);
+
+    // 2. Empty --prompt "" is also denied
+    const emptyPromptFlag = runPreTool('ctxu8 agy conversation create --title "Empty" --prompt ""');
+    assert.equal(emptyPromptFlag.decision, 'deny');
+
+    // 3. --prompt with non-empty text, --prompt-file, --allow-empty, and --help are allowed
+    assert.equal(
+      runPreTool('~/.contextuate/bin/ctxu8 agy conversation create --title "Real" --prompt "Do the audit"').decision,
+      'allow'
+    );
+    assert.equal(
+      runPreTool('ctxu8 agy conversation create --title "FromFile" --prompt-file /tmp/prompt.md').decision,
+      'allow'
+    );
+    assert.equal(
+      runPreTool('ctxu8 agy conversation create --title "Intentional" --allow-empty').decision,
+      'allow'
+    );
+    assert.equal(runPreTool('ctxu8 agy conversation create --help').decision, 'allow');
+
+    // 4. Raw curl CreateConversation with inline JSON omitting "prompt" is denied; with "prompt" allowed
+    const blankCurl = runPreTool(
+      `curl -sS -X POST "http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation" -d '{"title":"Blank"}'`
+    );
+    assert.equal(blankCurl.decision, 'deny');
+    assert.match(blankCurl.reason, /CreateConversation/i);
+
+    const populatedCurl = runPreTool(
+      `curl -sS -X POST "http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation" -d '{"title":"OK","prompt":[{"text":"Hi"}]}'`
+    );
+    assert.equal(populatedCurl.decision, 'allow');
+
+    // 5. Does not false-positive when commit messages or grep mention the CLI command
+    assert.equal(
+      runPreTool('git commit -m "fix: guard ctxu8 agy conversation create against blank threads"').decision,
+      'allow'
+    );
+    assert.equal(
+      runPreTool('grep -rn "ctxu8 agy conversation create" tests/').decision,
+      'allow'
+    );
+
+    // 6. Respects emptySessionGuard: false in config
+    fx.writeConfig({ emptySessionGuard: false });
+    assert.equal(
+      runPreTool('~/.contextuate/bin/ctxu8 agy conversation create --title "Disabled Guard"').decision,
+      'allow'
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
