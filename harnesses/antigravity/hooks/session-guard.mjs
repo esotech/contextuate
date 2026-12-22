@@ -97,6 +97,11 @@ function loadConfig(configPath) {
   try {
     const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const forkBlock =
+        data.forkestrator && typeof data.forkestrator === 'object' && !Array.isArray(data.forkestrator)
+          ? data.forkestrator
+          : null;
+      const forkestratorEnabled = forkBlock ? forkBlock.enabled !== false : true;
       const hookBlock =
         data.hooks &&
         typeof data.hooks === 'object' &&
@@ -114,12 +119,13 @@ function loadConfig(configPath) {
           disabled: hookBlock.enabled === false,
           preInvocationEnabled: stages.PreInvocation !== false,
           preToolUseEnabled: stages.PreToolUse !== false,
+          forkestratorEnabled,
         };
       }
       if (data.sessionGuard && typeof data.sessionGuard === 'object' && !Array.isArray(data.sessionGuard)) {
-        return data.sessionGuard;
+        return { ...data.sessionGuard, forkestratorEnabled };
       }
-      return data;
+      return { ...data, forkestratorEnabled };
     }
   } catch {}
   return {};
@@ -672,17 +678,24 @@ function evaluatePreToolUse(payload, cfg = {}) {
 
 export function syncForkestratorPhaseRunning(convId, userInput, nowTs, options = {}) {
   try {
+    if (options.enabled === false) return null;
     const id = String(convId || '').trim();
     if (!id || id === 'ephemeral') return null;
-    const baseDir =
-      (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim() ||
-      path.join(os.homedir(), '.contextuate', 'forkestrator');
+    const explicitDir = (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim();
+    const explicitCfg = (options.configPath || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+    const baseDir = explicitDir
+      ? path.resolve(explicitDir)
+      : explicitCfg
+        ? path.join(path.dirname(path.resolve(explicitCfg)), 'forkestrator')
+        : path.join(os.homedir(), '.contextuate', 'forkestrator');
     if (!fs.existsSync(baseDir)) return null;
 
     const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
     const candidateDirs = [];
     if (headerMatch) {
-      candidateDirs.push(headerMatch[1]);
+      const candidate = headerMatch[1];
+      if (candidate === '.' || candidate === '..') return null;
+      candidateDirs.push(candidate);
     } else if (!options.hasTranscriptFile) {
       for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
         if (entry.isDirectory()) candidateDirs.push(entry.name);
@@ -782,10 +795,12 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
-  if (payload.conversationId) {
+  if (payload.conversationId && cfg.forkestratorEnabled !== false) {
     syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
+      configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
       forkestratorDir: options.forkestratorDir,
       hasTranscriptFile,
+      enabled: cfg.forkestratorEnabled !== false,
     });
   }
 

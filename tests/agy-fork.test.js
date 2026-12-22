@@ -425,6 +425,344 @@ test('fork next preserves suffixed or orchestrator forkCfg.defaultModel without 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('fork next --dry-run leaves handoff, snapshots, and prior phase untouched', async () => {
+  const tmp = makeTempDir('ctxu8-fork-dryrun-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000001';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  const initRes = await runFork({
+    ...parseForkArgs(['init', '--title', 'Dry Run Test', '--phases', '2', '--group', 'dry-1']),
+    ...common,
+  });
+  const handoffBefore = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+  const manifestBefore = JSON.parse(fs.readFileSync(initRes.paths.manifestPath, 'utf8'));
+
+  const dryRes = await runFork({
+    ...parseForkArgs([
+      'next',
+      'dry-1',
+      '--subtitle',
+      'Preview',
+      '--discoveries',
+      'Should NOT be written',
+      '--summary',
+      'Should NOT mark completed',
+      '--dry-run',
+    ]),
+    ...common,
+  });
+  assert.equal(dryRes.ok, true);
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(calls.filter((c) => c.method === 'CreateConversation').length, 0);
+
+  const handoffAfter = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+  const manifestAfter = JSON.parse(fs.readFileSync(initRes.paths.manifestPath, 'utf8'));
+  assert.equal(handoffAfter, handoffBefore);
+  assert.equal(manifestAfter.phases[0].status, 'running');
+  assert.equal(manifestAfter.phases[0].summary, null);
+  assert.equal(manifestAfter.updatedAt, manifestBefore.updatedAt);
+  const sessionFiles = fs.readdirSync(initRes.paths.sessionsDir);
+  assert.equal(sessionFiles.some((f) => f.endsWith('.handoff.md')), false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork next validates model and prompt-file before mutating disk so retries do not duplicate discoveries', async () => {
+  const tmp = makeTempDir('ctxu8-fork-validate-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000002';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  const initRes = await runFork({
+    ...parseForkArgs(['init', '--title', 'Validate First', '--phases', '2', '--group', 'val-1']),
+    ...common,
+  });
+  const handoffBefore = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+
+  // Invalid model must reject without mutating handoff or Phase 0 status
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs([
+          'next',
+          'val-1',
+          '--model',
+          'does-not-exist',
+          '--discoveries',
+          'Only once discovery',
+        ]),
+        ...common,
+      }),
+    /Could not resolve model/,
+  );
+  assert.equal(fs.readFileSync(initRes.paths.handoffPath, 'utf8'), handoffBefore);
+  assert.equal(
+    JSON.parse(fs.readFileSync(initRes.paths.manifestPath, 'utf8')).phases[0].status,
+    'running',
+  );
+
+  // Missing prompt-file must also reject without mutating disk
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs([
+          'next',
+          'val-1',
+          '--prompt-file',
+          path.join(tmp, 'missing-prompt.md'),
+          '--discoveries',
+          'Only once discovery',
+        ]),
+        ...common,
+      }),
+    /ENOENT/,
+  );
+  assert.equal(fs.readFileSync(initRes.paths.handoffPath, 'utf8'), handoffBefore);
+
+  // Valid retry writes discovery block exactly once
+  const okRes = await runFork({
+    ...parseForkArgs(['next', 'val-1', '--discoveries', 'Only once discovery']),
+    ...common,
+  });
+  assert.equal(okRes.ok, true);
+  const handoffAfter = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+  const occurrences = handoffAfter.split('Only once discovery').length - 1;
+  assert.equal(occurrences, 1);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork close updates final phase commitSha and honors --commit', async () => {
+  const tmp = makeTempDir('ctxu8-fork-close-sha-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000003';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  let currentSha = 'aaa1111';
+  const mockExec = (cmd, args) => {
+    if (args[0] === 'rev-parse' && args[1] === '--short') return `${currentSha}\n`;
+    if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return 'main\n';
+    return '';
+  };
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    execImpl: mockExec,
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Close SHA', '--phases', '2', '--group', 'sha-1']),
+    ...common,
+  });
+  await runFork({
+    ...parseForkArgs(['next', 'sha-1', '--subtitle', 'Phase 1']),
+    ...common,
+  });
+  currentSha = 'bbb2222';
+  const p2Res = await runFork({
+    ...parseForkArgs(['next', 'sha-1', '--subtitle', 'Phase 2']),
+    ...common,
+  });
+  assert.equal(p2Res.manifest.phases.find((p) => p.phase === 2).commitSha, 'bbb2222');
+
+  // Final phase produces ccc3333; close must overwrite seeded bbb2222
+  currentSha = 'ccc3333';
+  const closeRes = await runFork({
+    ...parseForkArgs(['close', 'sha-1', '--summary', 'Done']),
+    ...common,
+  });
+  assert.equal(closeRes.manifest.phases.find((p) => p.phase === 2).commitSha, 'ccc3333');
+  const ledger2 = JSON.parse(
+    fs.readFileSync(path.join(closeRes.paths.sessionsDir, `02-${p2Res.conversationId}.json`), 'utf8'),
+  );
+  assert.equal(ledger2.commitSha, 'ccc3333');
+
+  // Explicit --commit overrides detected git SHA
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Close Explicit SHA', '--phases', '1', '--group', 'sha-2']),
+    ...common,
+  });
+  const closeExplicit = await runFork({
+    ...parseForkArgs(['close', 'sha-2', '--commit', 'ddd4444']),
+    ...common,
+  });
+  assert.equal(closeExplicit.manifest.phases.find((p) => p.phase === 0).commitSha, 'ddd4444');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('forkestrator.enabled false blocks init/next unless --force while keeping read/close/prune usable', async () => {
+  const tmp = makeTempDir('ctxu8-fork-disabled-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl } = makeMockFetch();
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: '00000000-0000-4000-8000-000000000004', ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  // Seed an active group while enabled
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Active Before Disable', '--phases', '2', '--group', 'dis-1']),
+    ...common,
+  });
+
+  // Disable forkestrator in config
+  fs.writeFileSync(configPath, JSON.stringify({ forkestrator: { enabled: false } }), 'utf8');
+
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['init', '--title', 'Should Fail', '--phases', '2', '--group', 'dis-2']),
+        ...common,
+      }),
+    /disabled in config/i,
+  );
+  await assert.rejects(
+    () => runFork({ ...parseForkArgs(['next', 'dis-1']), ...common }),
+    /disabled in config/i,
+  );
+
+  // --force overrides disabled guard
+  const forced = await runFork({
+    ...parseForkArgs(['next', 'dis-1', '--force']),
+    ...common,
+  });
+  assert.equal(forced.ok, true);
+
+  // Read/close/prune still work when disabled
+  const statusRes = await runFork({ ...parseForkArgs(['status', 'dis-1']), ...common });
+  assert.equal(statusRes.ok, true);
+  const listRes = await runFork({ ...parseForkArgs(['list']), ...common });
+  assert.equal(listRes.count, 1);
+  const closeRes = await runFork({ ...parseForkArgs(['close', 'dis-1']), ...common });
+  assert.equal(closeRes.manifest.status, 'completed');
+  const pruneRes = await runFork({ ...parseForkArgs(['prune', '--group', 'dis-1']), ...common });
+  assert.equal(pruneRes.count, 1);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('session-guard honors forkestrator.enabled, rejects dot group IDs, and resolves dir from configPath', async () => {
+  const tmp = makeTempDir('ctxu8-sg-fork-');
+  const configPath = path.join(tmp, 'config.json');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const { fetchImpl } = makeMockFetch();
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: '00000000-0000-4000-8000-000000000005', ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Config Dir Sync', '--phases', '2', '--group', 'cfg-sync-1']),
+    ...common,
+  });
+  const spawned = await runFork({
+    ...parseForkArgs(['next', 'cfg-sync-1', '--subtitle', 'Phase 1']),
+    ...common,
+  });
+
+  // 1. Disabled in config -> evaluate() must NOT flip phase to running
+  fs.writeFileSync(configPath, JSON.stringify({ forkestrator: { enabled: false } }), 'utf8');
+  evaluate(
+    {
+      conversationId: spawned.conversationId,
+      lastUserInput: '[Forkestrator group=cfg-sync-1 phase=1/2]\nHello',
+      modelName: 'gemini-4-neon-medium',
+      invocationNum: 1,
+    },
+    { configPath, statePath: path.join(tmp, 'sg-state.json') },
+  );
+  let manifest = JSON.parse(fs.readFileSync(spawned.paths.manifestPath, 'utf8'));
+  assert.equal(manifest.phases.find((p) => p.phase === 1).status, 'spawned');
+
+  // 2. Re-enabled with explicit traversal headers -> returns null without crashing
+  fs.writeFileSync(configPath, JSON.stringify({ forkestrator: { enabled: true } }), 'utf8');
+  assert.equal(
+    syncForkestratorPhaseRunning(spawned.conversationId, '[Forkestrator group=.. phase=1/2]', 1700000000, {
+      configPath,
+    }),
+    null,
+  );
+  assert.equal(
+    syncForkestratorPhaseRunning(spawned.conversationId, '[Forkestrator group=. phase=1/2]', 1700000000, {
+      configPath,
+    }),
+    null,
+  );
+
+  // 3. Enabled without forkestratorDir -> resolves sibling forkestrator/ from configPath
+  evaluate(
+    {
+      conversationId: spawned.conversationId,
+      lastUserInput: '[Forkestrator group=cfg-sync-1 phase=1/2]\nHello',
+      modelName: 'gemini-4-neon-medium',
+      invocationNum: 1,
+    },
+    { configPath, statePath: path.join(tmp, 'sg-state.json') },
+  );
+  manifest = JSON.parse(fs.readFileSync(spawned.paths.manifestPath, 'utf8'));
+  assert.equal(manifest.phases.find((p) => p.phase === 1).status, 'running');
+  assert.equal(fs.existsSync(baseDir), true);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test('formatPhaseTitle prefixes phase cleanly and avoids double-prefixing', () => {
   assert.equal(
     formatPhaseTitle({ phase: 0, totalPhases: 4, title: 'UI Migration' }),

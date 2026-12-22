@@ -344,6 +344,11 @@ function readOptionalText(inlineText, filePath, label) {
 async function handleInit(opts) {
   const env = opts.env || process.env;
   const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  if (!forkCfg.enabled && !opts.force) {
+    throw new Error(
+      'Forkestrator is disabled in config (forkestrator.enabled = false). Run "ctxu8 config enable forkestrator.enabled" or pass --force.',
+    );
+  }
   const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
 
   if (!opts.title) {
@@ -482,6 +487,11 @@ async function handleInit(opts) {
 async function handleNext(opts) {
   const env = opts.env || process.env;
   const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  if (!forkCfg.enabled && !opts.force) {
+    throw new Error(
+      'Forkestrator is disabled in config (forkestrator.enabled = false). Run "ctxu8 config enable forkestrator.enabled" or pass --force.',
+    );
+  }
   const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
   const cfg = resolveServiceConfig(opts);
 
@@ -537,8 +547,83 @@ async function handleNext(opts) {
   const prevSessionId = cfg.currentConversationId || prevEntry?.sessionId || manifest.originSessionId || null;
   const commitSha = opts.commit || gitInfo.commitSha || null;
 
-  // Barrier Step 1: Update living handoff & snapshot BEFORE creating the next conversation.
+  // Pre-validate inputs, target project, model, and prompt BEFORE any disk mutations.
   const discoveriesText = readOptionalText(opts.discoveries, opts.discoveriesFile, 'discoveries');
+  const customPrompt = readOptionalText(opts.prompt, opts.promptFile, 'prompt');
+
+  const gateMode =
+    opts.gateMode === 'gated' || opts.gateMode === 'auto' ? opts.gateMode : manifest.gateMode || forkCfg.defaultGateMode;
+  const phaseTitle = formatPhaseTitle({
+    phase: nextPhase,
+    totalPhases: manifest.totalPhases,
+    title: opts.title || manifest.title,
+    subtitle: opts.title ? '' : opts.subtitle || '',
+  });
+
+  const projectTarget = opts.projectId
+    ? resolveProjectTarget(opts, env)
+    : { id: manifest.projectId || resolveProjectTarget(opts, env).id, name: manifest.projectName || null };
+
+  const requestedModel = opts.model || (env.AGY_DEFAULT_MODEL || '').trim() || forkCfg.defaultModel;
+  const modelHasExplicitThinking =
+    /-(?:low|medium|high|xhigh|max)$/i.test(String(requestedModel || '')) ||
+    /orchestrator|helium/i.test(String(requestedModel || ''));
+  const requestedThinking = opts.thinking || (opts.model || modelHasExplicitThinking ? '' : forkCfg.defaultThinking);
+  const resolvedModel =
+    requestedModel || requestedThinking
+      ? resolveModelSpec(requestedModel, requestedThinking, {
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env,
+          execImpl: opts.execImpl,
+        })
+      : resolveDefaultModel({
+          models: opts.models,
+          agyBin: opts.agyBin || 'agy',
+          env,
+          execImpl: opts.execImpl,
+        });
+
+  const effectiveManifest = {
+    ...manifest,
+    worktree: opts.worktree ? path.resolve(opts.worktree) : manifest.worktree,
+    branch: manifest.branch || gitInfo.branch || null,
+  };
+  const fullPrompt = buildNextPhasePrompt({
+    manifest: effectiveManifest,
+    paths,
+    nextPhase,
+    prevPhase: prevPhaseNum,
+    prevSessionId,
+    commitSha,
+    customPrompt,
+  });
+
+  const tags = ['forkestrator', `fork:${groupId}`, `phase:${nextPhase}`];
+  if (opts.tags?.length) {
+    for (const t of opts.tags) {
+      if (t && !tags.includes(t)) tags.push(t);
+    }
+  }
+
+  if (opts.dryRun) {
+    const dryRes = {
+      ok: true,
+      dryRun: true,
+      groupId,
+      nextPhase,
+      gateMode,
+      title: phaseTitle,
+      projectId: projectTarget.id,
+      model: resolvedModel,
+      tags,
+      prompt: fullPrompt,
+    };
+    emitOutput(opts, `[dry-run] Would spawn Phase ${nextPhase}/${manifest.totalPhases}: ${phaseTitle}`, dryRes);
+    return dryRes;
+  }
+
+  // Barrier Step 1: Update living handoff & snapshot BEFORE creating the next conversation.
   if (discoveriesText) {
     const existingHandoff = fs.existsSync(paths.handoffPath)
       ? fs.readFileSync(paths.handoffPath, 'utf8')
@@ -580,74 +665,7 @@ async function handleNext(opts) {
   if (gitInfo.branch && !manifest.branch) manifest.branch = gitInfo.branch;
   writeJsonAtomic(paths.manifestPath, manifest);
 
-  // Barrier Step 2: Build prompt, resolve model/project, and spawn next phase.
-  const gateMode =
-    opts.gateMode === 'gated' || opts.gateMode === 'auto' ? opts.gateMode : manifest.gateMode || forkCfg.defaultGateMode;
-  const phaseTitle = formatPhaseTitle({
-    phase: nextPhase,
-    totalPhases: manifest.totalPhases,
-    title: opts.title || manifest.title,
-    subtitle: opts.title ? '' : opts.subtitle || '',
-  });
-
-  const projectTarget = opts.projectId
-    ? resolveProjectTarget(opts, env)
-    : { id: manifest.projectId || resolveProjectTarget(opts, env).id, name: manifest.projectName || null };
-
-  const requestedModel = opts.model || (env.AGY_DEFAULT_MODEL || '').trim() || forkCfg.defaultModel;
-  const modelHasExplicitThinking =
-    /-(?:low|medium|high|xhigh|max)$/i.test(String(requestedModel || '')) ||
-    /orchestrator|helium/i.test(String(requestedModel || ''));
-  const requestedThinking = opts.thinking || (opts.model || modelHasExplicitThinking ? '' : forkCfg.defaultThinking);
-  const resolvedModel =
-    requestedModel || requestedThinking
-      ? resolveModelSpec(requestedModel, requestedThinking, {
-          models: opts.models,
-          agyBin: opts.agyBin || 'agy',
-          env,
-          execImpl: opts.execImpl,
-        })
-      : resolveDefaultModel({
-          models: opts.models,
-          agyBin: opts.agyBin || 'agy',
-          env,
-          execImpl: opts.execImpl,
-        });
-
-  const customPrompt = readOptionalText(opts.prompt, opts.promptFile, 'prompt');
-  const fullPrompt = buildNextPhasePrompt({
-    manifest,
-    paths,
-    nextPhase,
-    prevPhase: prevPhaseNum,
-    prevSessionId,
-    commitSha,
-    customPrompt,
-  });
-
-  const tags = ['forkestrator', `fork:${groupId}`, `phase:${nextPhase}`];
-  if (opts.tags?.length) {
-    for (const t of opts.tags) {
-      if (t && !tags.includes(t)) tags.push(t);
-    }
-  }
-
-  if (opts.dryRun) {
-    const dryRes = {
-      ok: true,
-      dryRun: true,
-      groupId,
-      nextPhase,
-      gateMode,
-      title: phaseTitle,
-      projectId: projectTarget.id,
-      model: resolvedModel,
-      tags,
-      prompt: fullPrompt,
-    };
-    emitOutput(opts, `[dry-run] Would spawn Phase ${nextPhase}/${manifest.totalPhases}: ${phaseTitle}`, dryRes);
-    return dryRes;
-  }
+  // Barrier Step 2: Spawn next phase conversation.
 
   const createPayload = {
     title: phaseTitle,
@@ -899,17 +917,26 @@ async function handleClose(opts) {
   const worktree = manifest.worktree || opts.cwd || process.cwd();
   const gitInfo = detectGitInfo(worktree, opts.execImpl);
 
-  for (const p of manifest.phases || []) {
-    if (p.status === 'running' || p.status === 'spawned') {
-      p.status = 'completed';
-      p.completedAt = p.completedAt || now;
-      if (gitInfo.commitSha && !p.commitSha) p.commitSha = gitInfo.commitSha;
-      if (opts.summary && !p.summary) p.summary = opts.summary;
-      writeJsonAtomic(
-        sessionLedgerPath(paths.sessionsDir, p.phase, p.sessionId || `phase-${p.phase}`),
-        p,
-      );
+  const commitSha = opts.commit || gitInfo.commitSha || null;
+  const closingPhases = (manifest.phases || []).filter(
+    (p) => p.status === 'running' || p.status === 'spawned',
+  );
+  const highestClosingPhase = closingPhases.reduce(
+    (max, p) => Math.max(max, Number(p.phase) || 0),
+    -1,
+  );
+
+  for (const p of closingPhases) {
+    p.status = 'completed';
+    p.completedAt = p.completedAt || now;
+    if (commitSha && (Number(p.phase) === highestClosingPhase || !p.commitSha)) {
+      p.commitSha = commitSha;
     }
+    if (opts.summary && !p.summary) p.summary = opts.summary;
+    writeJsonAtomic(
+      sessionLedgerPath(paths.sessionsDir, p.phase, p.sessionId || `phase-${p.phase}`),
+      p,
+    );
   }
 
   manifest.status = 'completed';
@@ -1174,7 +1201,7 @@ Subcommands:
   status [groupId]    Show ordered phase ledger, commits, links, and artifact paths (--live)
   list                List forkestration groups (--status <active|completed|all>, --limit)
   search <query>      Search manifests and artifacts across all saved forkestration groups
-  close [groupId]     Mark group completed and preserve artifacts (--summary, --archive/--no-archive)
+  close [groupId]     Mark group completed and preserve artifacts (--commit, --summary, --archive/--no-archive)
   prune               Explicitly delete saved group folders (--group <id> | --older-than <Nd>, --all, --dry-run)
 
 Common Options:
