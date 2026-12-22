@@ -8,17 +8,17 @@ description: >
 
 # Gemini Forkestrator (`gemini-forkestrator`)
 
-Run sequential multi-phase rollouts across **fresh Antigravity conversations** so every phase starts with `0` stale history, preserves static KV-cache prefixes, and hands off a **living, reality-updated plan** instead of lossy chat compaction.
+Run sequential multi-phase rollouts across **fresh Antigravity conversations** so each phase starts with `0` stale history, preserves KV-cache prefixes, and hands off a **living, reality-updated plan** instead of lossy compaction.
 
-Each individual phase executes using `gemini-orchestrator`; `gemini-forkestrator` governs the **inter-phase chain** deterministically via `~/.contextuate/bin/ctxu8 agy fork`.
+Each phase runs with `gemini-orchestrator`; `gemini-forkestrator` governs the **inter-phase chain** via `~/.contextuate/bin/ctxu8 agy fork`.
 
 ## 1. Storage Layout (Single Source of Truth)
 
-All state for a chain lives in `~/.contextuate/forkestrator/<groupId>/` (never inside Phase 0's per-conversation brain dir, which blocks peer `edit_file`):
+Chain state lives in `~/.contextuate/forkestrator/<groupId>/` (never inside Phase 0's brain dir, which blocks peer `edit_file`):
 
-- `manifest.json` — Group metadata, `originSessionId`, `gateMode` (`auto` | `gated` Brief & Wait), phase ledger.
-- `artifacts/spec.md` — Static master architecture and phase breakdown (read on demand).
-- `artifacts/handoff.md` — Compact living handoff + active guardrails (always fits in 1 read).
+- `manifest.json` — Metadata, `originSessionId`, `gateMode` (`auto` | `gated` Brief & Wait), phase ledger.
+- `artifacts/spec.md` — Static architecture and phase breakdown (read on demand).
+- `artifacts/handoff.md` — Compact living handoff + active guardrails (fits in 1 read).
 - `sessions/<NN>-<sessionId>.json` (+ `.handoff.md` snapshot at each transition).
 
 ## 2. Lifecycle Protocol
@@ -35,25 +35,25 @@ All state for a chain lives in `~/.contextuate/forkestrator/<groupId>/` (never i
    ```
 
 ### Phase $k$ (Execute → Mutate Plan → Atomic Baton Pass)
-1. **Entry:** Read `artifacts/handoff.md` first (`artifacts/spec.md` on demand). Verify git branch/HEAD and preconditions.
-2. **Execute:** Run Phase $k$ with `gemini-orchestrator` (solo default or bounded workers `<= 3`; in a worktree use `workspace: "inherit"` with disjoint files).
-3. **Phase 1 Smoke Gate:** Run a scoped integration smoke check in Phase 1 before scaling out Phases $2..N$.
+1. **Entry:** Read `artifacts/handoff.md` first (`artifacts/spec.md` on demand). Verify branch/HEAD and preconditions.
+2. **Execute:** Run Phase $k$ with `gemini-orchestrator` (solo default or `<= 3` workers; in a worktree use `workspace: "inherit"` with disjoint files).
+3. **Phase 1 Smoke Gate:** Run a scoped integration smoke check in Phase 1 before scaling Phases $2..N$.
 4. **Verify & Commit:** Run `contextuate debt-sweep --diff`, tests, and Diff Critic. **If failing, STOP and report** — never spawn Phase $k+1$ on broken state.
-5. **Update & Spawn Atomically:** Rewrite Phase $k+1$ in `artifacts/handoff.md` with newly discovered facts/guardrails, then run **`ctxu8 agy fork next`** as a **separate sequential step** (never in parallel with plan edits):
+5. **Update & Spawn Atomically:** Rewrite Phase $k+1$ in `artifacts/handoff.md`, then run **`ctxu8 agy fork next`** as a **separate sequential step** (never in parallel with plan edits):
    ```bash
    ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Next Scope>" --summary "<1-line done>" --discoveries "<guardrails>"
    ```
-6. Link the spawned conversation (`[Phase k+1](conversation://<id>)`) in your final reply.
+6. Link `[Phase k+1](conversation://<id>)` in your final reply.
 
 ### Final Phase (Closeout & History)
-1. Update `artifacts/handoff.md` with final verification results.
-2. Close the group (marks `completed`, preserves history, optional `--archive`):
+1. Update `artifacts/handoff.md` with final results (short-circuit early if all work/audits are done).
+2. Close the group (`completed`, preserves artifacts, optional `--archive`):
    ```bash
    ~/.contextuate/bin/ctxu8 agy fork close <groupId> --summary "<final outcome>"
    ```
 
 ## 3. Deterministic CLI Commands & Config
 
-- Inspect / search: `ctxu8 agy fork status [groupId] [--live]`, `ctxu8 agy fork list`, `ctxu8 agy fork search "<query>"`.
-- Cleanup: `ctxu8 agy fork prune --older-than 30d [--dry-run]` or `--group <id>`.
-- Defaults in `~/.contextuate/config.json` (`forkestrator.{defaultGateMode, maxPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, requireCleanGit}`). Pass `--model helium` (`gemini-helium-high`) for mechanical/test phases or `--model helium --thinking xhigh` for sweeps.
+- **Dynamic sub-phases (`depth=1`, non-recursive):** From a static phase (`depth=0`), run `ctxu8 agy fork expand [groupId] --add <N> --reason "<why>"` (caps: `maxExpansionsPerPhase=4`, `maxDynamicPhases=6`, `maxPhases`). Dynamic phases cannot expand further.
+- Inspect / cleanup: `fork status [groupId] [--live]`, `fork list`, `fork search "<query>"`, `fork prune --older-than 30d [--dry-run] | --group <id>`.
+- Config (`~/.contextuate/config.json`): `forkestrator.{defaultGateMode, maxPhases, maxExpansionsPerPhase, maxDynamicPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, requireCleanGit}`. Use `--model helium` for mechanical/test phases.

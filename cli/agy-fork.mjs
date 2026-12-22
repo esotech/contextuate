@@ -20,7 +20,17 @@ import { getForkestratorConfig, getForkestratorDir } from './runtime-config.mjs'
 export { formatPhaseTitle };
 
 const MANIFEST_VERSION = 1;
-const VALID_SUBACTIONS = new Set(['init', 'next', 'spawn', 'status', 'list', 'search', 'close', 'prune']);
+const VALID_SUBACTIONS = new Set([
+  'init',
+  'next',
+  'spawn',
+  'expand',
+  'status',
+  'list',
+  'search',
+  'close',
+  'prune',
+]);
 
 function isoNow(now = null) {
   if (now instanceof Date) return now.toISOString();
@@ -275,10 +285,15 @@ function buildNextPhasePrompt({
   commitSha,
   customPrompt,
   gateMode = 'auto',
+  depth = 0,
+  dynamic = false,
+  expandedByPhase = null,
 }) {
   const effectiveGateMode = gateMode === 'gated' ? 'gated' : 'auto';
+  const isDynamic = Boolean(dynamic || depth >= 1);
+  const depthTag = isDynamic ? ` depth=${depth || 1}` : '';
   const lines = [
-    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} gate=${effectiveGateMode} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
+    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} gate=${effectiveGateMode}${depthTag} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
     '',
     `## Forkestration Handoff — Phase ${nextPhase}/${manifest.totalPhases}: ${manifest.title}`,
     '',
@@ -287,6 +302,13 @@ function buildNextPhasePrompt({
     `- **Living Handoff (read first):** \`${paths.handoffPath}\``,
     `- **Master Spec (reference as needed):** \`${paths.specPath}\``,
   ];
+  if (isDynamic) {
+    const parentNote =
+      expandedByPhase !== null && expandedByPhase !== undefined
+        ? ` (expanded from Phase ${expandedByPhase}; cannot expand further)`
+        : ' (dynamic sub-phase; cannot expand further)';
+    lines.push(`- **Phase Depth:** \`depth=${depth || 1}\`${parentNote}`);
+  }
   if (manifest.worktree) lines.push(`- **Worktree / Repo:** \`${manifest.worktree}\``);
   if (manifest.branch) lines.push(`- **Branch:** \`${manifest.branch}\``);
   if (commitSha) lines.push(`- **Expected HEAD:** \`${commitSha}\``);
@@ -319,6 +341,11 @@ function buildNextPhasePrompt({
       ? `3. When Phase ${nextPhase} passes verification, update \`${paths.handoffPath}\` for Phase ${nextPhase + 1} and run \`ctxu8 agy fork next ${manifest.groupId}\` (never run plan-edit and spawn in parallel).`
       : `3. This is the final phase (${nextPhase}/${manifest.totalPhases}). When verification passes, update \`${paths.handoffPath}\` and run \`ctxu8 agy fork close ${manifest.groupId}\`.`,
   );
+  if (nextPhase < manifest.totalPhases) {
+    lines.push(
+      `4. **Early completion short-circuit:** If all planned work, verification, and audits are complete early, proceed directly to final closeout, update \`${paths.handoffPath}\`, and run \`ctxu8 agy fork close ${manifest.groupId}\`.`,
+    );
+  }
 
   if (customPrompt) {
     lines.push('', '### Phase Instructions', customPrompt.trim());
@@ -435,6 +462,8 @@ async function handleInit(opts) {
     parentSessionId: null,
     title: originTitle,
     model: null,
+    depth: 0,
+    dynamic: false,
     status: 'running',
     commitSha: gitInfo.commitSha,
     summary: null,
@@ -590,6 +619,14 @@ async function handleNext(opts) {
           execImpl: opts.execImpl,
         });
 
+  const dynamicMeta = manifest.dynamicPhaseMap?.[String(nextPhase)] || null;
+  const isDynamicPhase = Boolean(
+    dynamicMeta && (dynamicMeta.dynamic === true || Number(dynamicMeta.depth) >= 1),
+  );
+  const phaseDepth = isDynamicPhase ? Number(dynamicMeta.depth) || 1 : 0;
+  const expandedByPhase =
+    isDynamicPhase && dynamicMeta.expandedByPhase !== undefined ? dynamicMeta.expandedByPhase : null;
+
   const effectiveManifest = {
     ...manifest,
     worktree: opts.worktree ? path.resolve(opts.worktree) : manifest.worktree,
@@ -604,6 +641,9 @@ async function handleNext(opts) {
     commitSha,
     customPrompt,
     gateMode,
+    depth: phaseDepth,
+    dynamic: isDynamicPhase,
+    expandedByPhase,
   });
   if (!String(fullPrompt || '').trim()) {
     throw new Error(`Refusing to spawn Phase ${nextPhase}: generated phase prompt is empty.`);
@@ -695,6 +735,9 @@ async function handleNext(opts) {
     title: phaseTitle,
     model: resolvedModel || null,
     gateMode,
+    depth: phaseDepth,
+    dynamic: isDynamicPhase,
+    ...(expandedByPhase !== null ? { expandedByPhase } : {}),
     status: gateMode === 'gated' ? 'gated' : 'spawned',
     commitSha: commitSha,
     summary: null,
@@ -760,6 +803,189 @@ async function handleNext(opts) {
     markdownLink,
     model: resolvedModel || null,
     snapshotPath,
+    paths,
+    manifest,
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
+async function handleExpand(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  if (!forkCfg.enabled && !opts.force) {
+    throw new Error(
+      'Forkestrator is disabled in config (forkestrator.enabled = false). Run "ctxu8 config enable forkestrator.enabled" or pass --force.',
+    );
+  }
+
+  const rawAdd = opts.add;
+  const parsedAdd = Number(rawAdd);
+  if (rawAdd === undefined || rawAdd === '' || !Number.isFinite(parsedAdd) || parsedAdd < 1 || !Number.isInteger(parsedAdd)) {
+    throw new Error('fork expand requires --add <N> (positive integer; alias: --subphases <N>).');
+  }
+  const addCount = Math.trunc(parsedAdd);
+
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  if (manifest.status !== 'active' && !opts.force) {
+    throw new Error(`Forkestration group "${groupId}" is ${manifest.status}. Pass --force to override.`);
+  }
+
+  const phases = Array.isArray(manifest.phases) ? manifest.phases : [];
+  let callerEntry = null;
+  let callerPhaseNum = 0;
+
+  if (cfg.currentConversationId) {
+    callerEntry = phases.find((p) => p.sessionId && p.sessionId === cfg.currentConversationId) || null;
+  }
+  if (callerEntry) {
+    callerPhaseNum = Number(callerEntry.phase) || 0;
+  } else if (opts.fromPhase !== undefined && opts.fromPhase !== '') {
+    const parsedFrom = Number(opts.fromPhase);
+    if (!Number.isFinite(parsedFrom) || parsedFrom < 0 || !Number.isInteger(parsedFrom)) {
+      throw new Error(`Invalid --from-phase "${opts.fromPhase}". Expected a non-negative integer.`);
+    }
+    callerPhaseNum = Math.trunc(parsedFrom);
+    callerEntry = phases.find((p) => Number(p.phase) === callerPhaseNum) || null;
+  } else if (phases.length > 0) {
+    callerEntry = phases.reduce(
+      (best, p) => ((Number(p.phase) || 0) >= (Number(best.phase) || 0) ? p : best),
+      phases[0],
+    );
+    callerPhaseNum = Number(callerEntry.phase) || 0;
+  }
+
+  const dynamicMap =
+    manifest.dynamicPhaseMap &&
+    typeof manifest.dynamicPhaseMap === 'object' &&
+    !Array.isArray(manifest.dynamicPhaseMap)
+      ? { ...manifest.dynamicPhaseMap }
+      : {};
+  const callerDynamicMeta = dynamicMap[String(callerPhaseNum)] || null;
+  const callerDepth = Number.isFinite(Number(callerEntry?.depth))
+    ? Number(callerEntry.depth)
+    : Number.isFinite(Number(callerDynamicMeta?.depth))
+      ? Number(callerDynamicMeta.depth)
+      : 0;
+  const callerIsDynamic =
+    callerEntry?.dynamic === true || callerDynamicMeta?.dynamic === true || callerDepth >= 1;
+
+  if ((callerDepth >= 1 || callerIsDynamic) && !opts.force) {
+    throw new Error(
+      `Refusing recursive expansion from Phase ${callerPhaseNum} (depth=${callerDepth || 1}): dynamically created phases cannot expand further. Pass --force to override.`,
+    );
+  }
+
+  const alreadyExpandedByCaller = Object.values(dynamicMap).filter(
+    (meta) => meta && Number(meta.expandedByPhase) === callerPhaseNum,
+  ).length;
+  if (alreadyExpandedByCaller + addCount > forkCfg.maxExpansionsPerPhase && !opts.force) {
+    throw new Error(
+      `Expanding Phase ${callerPhaseNum} by ${addCount} would reach ${alreadyExpandedByCaller + addCount} dynamic sub-phases, exceeding maxExpansionsPerPhase (${forkCfg.maxExpansionsPerPhase}). Pass --force to override.`,
+    );
+  }
+
+  const totalDynamicPhases = Object.keys(dynamicMap).length;
+  if (totalDynamicPhases + addCount > forkCfg.maxDynamicPhases && !opts.force) {
+    throw new Error(
+      `Adding ${addCount} dynamic sub-phase(s) would reach ${totalDynamicPhases + addCount} total dynamic phases, exceeding maxDynamicPhases (${forkCfg.maxDynamicPhases}). Pass --force to override.`,
+    );
+  }
+
+  const currentTotal = Number(manifest.totalPhases) || 0;
+  const effectiveMaxPhases =
+    Number.isFinite(Number(manifest.maxPhases)) && Number(manifest.maxPhases) >= 1
+      ? Math.trunc(Number(manifest.maxPhases))
+      : forkCfg.maxPhases;
+  if (currentTotal + addCount > effectiveMaxPhases && !opts.force) {
+    throw new Error(
+      `Expanding totalPhases from ${currentTotal} by ${addCount} (${currentTotal + addCount}) exceeds maxPhases (${effectiveMaxPhases}). Pass --force to override.`,
+    );
+  }
+
+  const now = isoNow(opts.now);
+  const reason = typeof opts.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : null;
+  const highestSpawned = phases.reduce((max, p) => Math.max(max, Number(p.phase) || 0), 0);
+  const allocatedPhases = [];
+  let candidate = highestSpawned + 1;
+  while (allocatedPhases.length < addCount) {
+    if (!dynamicMap[String(candidate)]) {
+      dynamicMap[String(candidate)] = {
+        depth: 1,
+        dynamic: true,
+        expandedByPhase: callerPhaseNum,
+        reason,
+        at: now,
+      };
+      allocatedPhases.push(candidate);
+    }
+    candidate += 1;
+  }
+
+  const expansions = Array.isArray(manifest.expansions) ? [...manifest.expansions] : [];
+  const expansionRecord = {
+    at: now,
+    byPhase: callerPhaseNum,
+    bySessionId: cfg.currentConversationId || callerEntry?.sessionId || null,
+    added: addCount,
+    allocatedPhases,
+    previousTotalPhases: currentTotal,
+    newTotalPhases: currentTotal + addCount,
+    reason,
+    forced: Boolean(opts.force),
+  };
+  expansions.push(expansionRecord);
+
+  manifest.totalPhases = currentTotal + addCount;
+  if (opts.force && manifest.totalPhases > effectiveMaxPhases) {
+    manifest.maxPhases = manifest.totalPhases;
+  }
+  manifest.dynamicPhaseMap = dynamicMap;
+  manifest.expansions = expansions;
+  manifest.updatedAt = now;
+
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const existingHandoff = fs.existsSync(paths.handoffPath)
+    ? fs.readFileSync(paths.handoffPath, 'utf8')
+    : buildStarterHandoff(manifest);
+  const handoffNote = [
+    '',
+    `### Dynamic Expansion (+${addCount} -> ${manifest.totalPhases} total phases, ${now})`,
+    `- **Expanded By:** Phase ${callerPhaseNum}`,
+    `- **Dynamic Slots (depth=1, non-recursive):** Phases ${allocatedPhases.join(', ')}`,
+    reason ? `- **Reason:** ${reason}` : null,
+    '',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+  writeTextAtomic(paths.handoffPath, `${existingHandoff.trimEnd()}\n${handoffNote}`);
+
+  const lines = [
+    `Expanded forkestration group: ${groupId}`,
+    `Expanded By:   Phase ${callerPhaseNum}`,
+    `Added:         +${addCount} dynamic sub-phase(s) (slots: ${allocatedPhases.join(', ')}; depth=1, non-recursive)`,
+    `Total Phases:  ${currentTotal} -> ${manifest.totalPhases} (dynamic: ${Object.keys(dynamicMap).length}/${forkCfg.maxDynamicPhases}, max: ${manifest.maxPhases || effectiveMaxPhases})`,
+  ];
+  if (reason) lines.push(`Reason:        ${reason}`);
+
+  const result = {
+    ok: true,
+    groupId,
+    expandedByPhase: callerPhaseNum,
+    added: addCount,
+    allocatedPhases,
+    previousTotalPhases: currentTotal,
+    totalPhases: manifest.totalPhases,
+    dynamicPhasesCount: Object.keys(dynamicMap).length,
+    reason,
+    expansion: expansionRecord,
     paths,
     manifest,
   };
@@ -1116,7 +1342,7 @@ export function parseForkArgs(argv = []) {
   const rest = args.slice(1);
   if (!VALID_SUBACTIONS.has(subaction)) {
     throw new Error(
-      `Unknown fork subcommand "${args[0]}". Expected one of: init, next, status, list, search, close, prune.`,
+      `Unknown fork subcommand "${args[0]}". Expected one of: init, next, expand, status, list, search, close, prune.`,
     );
   }
   if (rest.includes('-h') || rest.includes('--help')) {
@@ -1140,6 +1366,10 @@ export function parseForkArgs(argv = []) {
     '--subtitle': (v) => { opts.subtitle = v; },
     '--phases': (v) => { opts.phases = v; },
     '--phase': (v) => { opts.phase = v; },
+    '--add': (v) => { opts.add = v; },
+    '--subphases': (v) => { opts.add = v; },
+    '--reason': (v) => { opts.reason = v; },
+    '--from-phase': (v) => { opts.fromPhase = v; },
     '--group': (v) => { opts.group = v; },
     '--project': (v) => { opts.projectId = v; },
     '--gate': (v) => { opts.gateMode = v; },
@@ -1243,6 +1473,7 @@ export async function runFork(opts = {}) {
   const sub = opts.subaction;
   if (sub === 'init') return handleInit(opts);
   if (sub === 'next' || sub === 'spawn') return handleNext(opts);
+  if (sub === 'expand') return handleExpand(opts);
   if (sub === 'status') return handleStatus(opts);
   if (sub === 'list') return handleList(opts);
   if (sub === 'search') return handleSearch(opts);
@@ -1262,6 +1493,8 @@ Subcommands:
                       (--title, --phases, --group, --project, --gate <auto|gated>, --worktree, --branch, --verify)
   next [groupId]      Atomically update handoff + snapshot + spawn next phase conversation
                       (--phase, --subtitle, --model, --thinking, --gate, --summary, --discoveries, --prompt/--prompt-file, --dry-run, --force)
+  expand [groupId]    Insert bounded, non-recursive dynamic sub-phases (depth=1) from a static phase
+                      (--add <N>|--subphases <N>, --reason "<text>", --from-phase <k>, --force)
   status [groupId]    Show ordered phase ledger, commits, links, and artifact paths (--live)
   list                List forkestration groups (--status <active|completed|all>, --limit)
   search <query>      Search manifests and artifacts across all saved forkestration groups
@@ -1276,7 +1509,7 @@ Common Options:
 
 export const FORK_SUBCOMMAND = {
   name: 'fork',
-  summary: 'Forkestrator: deterministic multi-phase conversation chaining (init, next, status, list, search, close, prune)',
+  summary: 'Forkestrator: deterministic multi-phase conversation chaining (init, next, expand, status, list, search, close, prune)',
   parseArgs: parseForkArgs,
   run: runFork,
   printHelp: () => printForkHelp(),

@@ -42,6 +42,8 @@ export const DEFAULT_FORKESTRATOR_CONFIG = Object.freeze({
   enabled: true,
   defaultGateMode: 'auto',
   maxPhases: 12,
+  maxExpansionsPerPhase: 4,
+  maxDynamicPhases: 6,
   defaultModel: 'gemini-4-neon-medium',
   defaultThinking: 'medium',
   snapshotHandoff: true,
@@ -69,10 +71,22 @@ export function getForkestratorConfig(options = {}) {
     Number.isFinite(maxPhasesRaw) && maxPhasesRaw >= 1
       ? Math.trunc(maxPhasesRaw)
       : DEFAULT_FORKESTRATOR_CONFIG.maxPhases;
+  const maxExpansionsPerPhaseRaw = Number(user.maxExpansionsPerPhase);
+  const maxExpansionsPerPhase =
+    Number.isFinite(maxExpansionsPerPhaseRaw) && maxExpansionsPerPhaseRaw >= 1
+      ? Math.trunc(maxExpansionsPerPhaseRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxExpansionsPerPhase;
+  const maxDynamicPhasesRaw = Number(user.maxDynamicPhases);
+  const maxDynamicPhases =
+    Number.isFinite(maxDynamicPhasesRaw) && maxDynamicPhasesRaw >= 1
+      ? Math.trunc(maxDynamicPhasesRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxDynamicPhases;
   return {
     enabled: user.enabled !== false,
     defaultGateMode: gateMode,
     maxPhases,
+    maxExpansionsPerPhase,
+    maxDynamicPhases,
     defaultModel:
       typeof user.defaultModel === 'string' && user.defaultModel.trim()
         ? user.defaultModel.trim()
@@ -318,6 +332,15 @@ export function ensureUserConfig(options = {}) {
         Number.isFinite(Number(prevFork.maxPhases)) && Number(prevFork.maxPhases) >= 1
           ? Math.trunc(Number(prevFork.maxPhases))
           : DEFAULT_FORKESTRATOR_CONFIG.maxPhases,
+      maxExpansionsPerPhase:
+        Number.isFinite(Number(prevFork.maxExpansionsPerPhase)) &&
+        Number(prevFork.maxExpansionsPerPhase) >= 1
+          ? Math.trunc(Number(prevFork.maxExpansionsPerPhase))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxExpansionsPerPhase,
+      maxDynamicPhases:
+        Number.isFinite(Number(prevFork.maxDynamicPhases)) && Number(prevFork.maxDynamicPhases) >= 1
+          ? Math.trunc(Number(prevFork.maxDynamicPhases))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxDynamicPhases,
       snapshotHandoff: prevFork.snapshotHandoff !== false,
       autoArchiveOnClose: prevFork.autoArchiveOnClose === true,
       stampTitlesOnClose: prevFork.stampTitlesOnClose === true,
@@ -372,6 +395,8 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`enabled\` (\`true\`) — Enable \`ctxu8 agy fork\` phased orchestration and session-start status tracking.
   - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` executes the next phase immediately; \`"gated"\` spawns a read-only Brief & Wait turn that summarizes \`handoff.md\` in chat and pauses for human approval before executing.
   - \`maxPhases\` (\`12\`) — Hard safety ceiling on phases per forkestration group.
+  - \`maxExpansionsPerPhase\` (\`4\`) — Maximum dynamic sub-phases a single static phase may insert via \`ctxu8 agy fork expand\`.
+  - \`maxDynamicPhases\` (\`6\`) — Maximum total dynamic sub-phases across a forkestration group.
   - \`defaultModel\` (\`"gemini-4-neon-medium"\`) / \`defaultThinking\` (\`"medium"\`) — Default model & thinking level for spawned phases.
   - \`snapshotHandoff\` (\`true\`) — Snapshot \`artifacts/handoff.md\` into \`sessions/<NN>-<id>.handoff.md\` at every phase transition.
   - \`autoArchiveOnClose\` (\`false\`) — Archive completed AGY phase conversations automatically on \`ctxu8 agy fork close\`.
