@@ -37,6 +37,7 @@
             <div class="nav-links">
                 <a href="#how-it-works">How It Works</a>
                 <a href="#capabilities">Capabilities</a>
+                <a href="cli.html" class="nav-keep">CLI Reference</a>
                 <a href="#cache">Cache Curve</a>
                 <a href="#harnesses">Harnesses</a>
                 <a href="#budgets">Budgets</a>
@@ -51,8 +52,8 @@
             <img src="assets/logo.png" alt="Contextuate Logo" class="hero-logo">
             <div class="pill">
                 <span class="pill-dot"></span>
-                <span id="version-tag">v3.0.1</span>
-                <span>· Zero Runtime Deps · Node 26 LTS</span>
+                <span id="version-tag">v3.3.2</span>
+                <span>· Zero Runtime Deps · Node.js &ge; 26.15.1</span>
             </div>
             <h1>Deterministic Guardrails for AI Coding Assistants</h1>
             <p class="hero-sub">
@@ -60,7 +61,7 @@
                 instruction truncation, broken cross-harness agent frontmatter, and uncached 300k-token billing spikes.
             </p>
             <div class="hero-actions">
-                <a href="#how-it-works" class="btn btn-primary">How It Works</a>
+                <a href="cli.html" class="btn btn-primary">CLI Reference</a>
                 <a href="#quickstart" class="btn btn-secondary">3-Minute Quick Start</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" class="btn btn-secondary" target="_blank" rel="noopener">Read the Standard</a>
             </div>
@@ -83,7 +84,7 @@
             <div class="metrics-strip">
                 <div class="metric">
                     <div class="metric-value">0 deps</div>
-                    <div class="metric-label">Pure Node 26 LTS ESM</div>
+                    <div class="metric-label">Pure Node.js &ge; 26.15.1 ESM</div>
                 </div>
                 <div class="metric">
                     <div class="metric-value">&lt; 15 ms</div>
@@ -157,7 +158,7 @@
                 <div class="callout-note">
                     <strong>Upgrading from Contextuate v2?</strong> v3 retires legacy <code>docs/ai/.contextuate/</code>
                     scaffolds, generic personas, and the monitor daemon in favor of this lean zero-dependency architecture.
-                    v2.1.2 remains archived on <a href="https://github.com/esotech/contextuate/tree/legacy/v2" target="_blank" rel="noopener"><code>legacy/v2</code></a>.
+                    v2.1.2 remains archived on git tag <a href="https://github.com/esotech/contextuate/tree/v2.1.2" target="_blank" rel="noopener"><code>v2.1.2</code></a>.
                 </div>
             </div>
         </section>
@@ -173,48 +174,87 @@
 
                 <div class="bento">
                     <div class="card">
-                        <span class="card-badge">Pre-Call Hook</span>
-                        <h3>Prompt-Cache &amp; Context-Ceiling Guard</h3>
+                        <span class="card-badge">index-repo</span>
+                        <h3><code>&lt; 1s</code> Codebase Map</h3>
                         <p>
-                            <code>session-guard.mjs</code> reads only the tail of the active transcript before the API
-                            call runs. It halts stale or over-ceiling threads with zero billing, emits zero-token inline
-                            UI nudges at 180k, and honors 1-shot resend or <code>!force</code> overrides with a full
-                            <code>+100k</code> cooldown.
+                            Scans tracked and non-ignored source files into a strictly capped <code>&le; 8 KB</code>
+                            <code>.cache/codebase_index.md</code> with a Directory Map, shared helpers, and Duplicate
+                            Symbol Radar — auto-refreshed via worktree-aware git hooks.
                         </p>
-                    </div>
-
-                    <div class="card">
-                        <span class="card-badge">check-budgets</span>
-                        <h3>Hard Size &amp; Collision Enforcement</h3>
-                        <p>
-                            Prevents silent truncation at harness caps (like Antigravity's 24,000-byte per-file limit).
-                            Enforces repo <code>AGENTS.md &le; 6 KB</code>, <code>SKILL.md &le; 3.5 KB</code> body and
-                            <code>&le; 240</code> char description, subagents <code>&le; 2.5 KB</code>, and zero global/repo
-                            skill collisions.
-                        </p>
+                        <a href="cli.html#index-repo" class="card-link">More details &rarr;</a>
                     </div>
 
                     <div class="card">
                         <span class="card-badge">link-agents</span>
                         <h3>Cross-Harness Projection &amp; Drift Gate</h3>
                         <p>
-                            Projects <code>.agents/</code> into Claude (<code>.claude/</code> + optional 1-line
-                            <code>CLAUDE.md</code> Projects shim), Codex (<code>.codex/config.toml</code> with
-                            <code>sandbox_mode</code>), Grok, and optional Antigravity 2.0 JSON. Hard-fails on broken
-                            <code>tools:</code> frontmatter and supports Win32 junctions/copies.
+                            Projects canonical <code>.agents/{skills,agents}</code> into <code>.claude/</code>,
+                            <code>.grok/</code>, <code>.codex/</code>, and optional Antigravity 2.0 JSON. Hard-fails on
+                            forbidden <code>tools:</code> frontmatter and verifies zero drift in CI.
                         </p>
+                        <a href="cli.html#link-agents" class="card-link">More details &rarr;</a>
                     </div>
 
                     <div class="card">
-                        <span class="card-badge">index-repo · debt-sweep</span>
-                        <h3><code>&lt; 1s</code> Codebase Index &amp; No Silent Workarounds</h3>
+                        <span class="card-badge">debt-sweep</span>
+                        <h3><code>&lt; 1s</code> AI Shortcut &amp; Code-Debt Scanner</h3>
                         <p>
-                            Auto-generates <code>.cache/codebase_index.md</code> (&le; 8 KB) via worktree-aware git
-                            <code>post-checkout</code> hooks and scans diffs in under a second for unlinked
-                            <code>TODO</code>/<code>HACK</code> comments, <code>&ge; 8</code>-case switches,
-                            <code>&ge; 50 KB</code> mega-files, and duplicate top-level symbols.
+                            Lexically scans diffs or repos in under a second for unlinked <code>TODO</code>/<code>HACK</code>
+                            workarounds, <code>&ge; 8</code>-case switches, <code>&ge; 50 KB</code> mega-files, and
+                            duplicate top-level symbols.
                         </p>
+                        <a href="cli.html#debt-sweep" class="card-link">More details &rarr;</a>
                     </div>
+
+                    <div class="card">
+                        <span class="card-badge">check-budgets</span>
+                        <h3>Silent-Truncation &amp; Collision Gate</h3>
+                        <p>
+                            Enforces hard byte and character ceilings on <code>AGENTS.md</code>, <code>SKILL.md</code>
+                            bodies and descriptions, subagents, and codebase indexes, while catching cross-scope skill
+                            name collisions.
+                        </p>
+                        <a href="cli.html#check-budgets" class="card-link">More details &rarr;</a>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">hooks</span>
+                        <h3>Pre-Call Session Guard &amp; Skill Sync</h3>
+                        <p>
+                            Installs pure-Node <code>session-guard.mjs</code> (<code>&lt; 15 ms</code> tail-read) for
+                            stale-cache, context-ceiling, model, and fanout guards, and syncs all 4 bundled Antigravity
+                            skills cleanly without touching user-owned skills.
+                        </p>
+                        <a href="cli.html#hooks" class="card-link">More details &rarr;</a>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">config</span>
+                        <h3>Structured User Configuration</h3>
+                        <p>
+                            Inspects and edits <code>~/.contextuate/config.json</code> with strict
+                            <code>0700</code>/<code>0600</code> permissions, typed defaults for hooks, Forkestrator, and
+                            updates, and self-healing <code>~/.contextuate/bin/</code> CLI shims.
+                        </p>
+                        <a href="cli.html#config" class="card-link">More details &rarr;</a>
+                    </div>
+
+                    <div class="card card-wide">
+                        <span class="card-badge">agy · ctxu8 agy</span>
+                        <h3>Antigravity Daemon, ConversationService CLI &amp; Forkestrator</h3>
+                        <p>
+                            Detached Remote Control daemon management (<code>restart</code>, <code>update</code>,
+                            <code>status</code>, <code>logs</code>), surface-safe <code>agy conversation</code> CRUD with
+                            project/model resolution and nonce-protected deletes, plus <code>agy fork</code>
+                            (Forkestrator) for deterministic multi-phase session chaining with <code>[PX/N]</code> titles.
+                        </p>
+                        <a href="cli.html#agy" class="card-link">More details &rarr;</a>
+                    </div>
+                </div>
+
+                <div class="section-footer">
+                    <p>Every command is available via both <code>contextuate</code> and the short alias <code>ctxu8</code>.</p>
+                    <a href="cli.html" class="btn btn-secondary">Explore Full CLI Reference &rarr;</a>
                 </div>
             </div>
         </section>
@@ -305,16 +345,17 @@
                             <li>Enforces 24,000-byte per-file truncation cap &amp; 20k aggregate token budgets</li>
                             <li>Pre-call <code>session-guard.mjs</code> in <code>~/.gemini/config/hooks.json</code> with zero-token <code>metadata.user_markdown</code> banners</li>
                             <li>Optional <code>--agy-json</code> emits canonical AGY 2.0 <code>toolNames</code></li>
-                            <li>Includes Antigravity skills: <code>gemini-orchestrator</code>, <code>ctxu8-agy-conversations</code>, and <code>ctxu8-agy-daemon</code> (&le; 3.5 KB each)</li>
-                            <li><code>ctxu8 agy</code> (short alias for <code>contextuate</code>) detached daemon restart/update &amp; surface-safe <code>ConversationService</code> CLI</li>
+                            <li>Syncs all 4 bundled Antigravity skills: <code>gemini-orchestrator</code>, <code>gemini-forkestrator</code>, <code>ctxu8-agy-conversations</code>, and <code>ctxu8-agy-daemon</code> (&le; 3.5 KB each)</li>
+                            <li><code>ctxu8 agy</code> (short alias for <code>contextuate</code>) detached daemon restart/update, surface-safe <code>ConversationService</code> CLI, and <code>agy fork</code> multi-phase Forkestrator</li>
                         </ul>
                         <a href="https://github.com/esotech/contextuate/blob/main/harnesses/antigravity/STANDARD.md" target="_blank" rel="noopener">Read harnesses/antigravity/STANDARD.md &rarr;</a>
                     </div>
                     <div>
                         <pre><code>contextuate hooks install --harness antigravity
+ctxu8 config show
 ctxu8 agy status
 ctxu8 agy conversation models
-contextuate link-agents --agy-json</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+ctxu8 agy fork status</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
                     </div>
                 </div>
 
@@ -469,11 +510,12 @@ contextuate hooks install --harness antigravity</code><button class="copy-btn" t
                 </div>
             </div>
             <div class="footer-links">
+                <a href="cli.html">CLI Reference</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/harnesses" target="_blank" rel="noopener">Harnesses</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/skills/multi-harness-authoring" target="_blank" rel="noopener">Authoring Skill</a>
                 <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
-                <a href="https://github.com/esotech/contextuate/tree/legacy/v2" target="_blank" rel="noopener">Legacy v2</a>
+                <a href="https://github.com/esotech/contextuate/tree/v2.1.2" target="_blank" rel="noopener">Legacy v2</a>
             </div>
         </div>
     </footer>
