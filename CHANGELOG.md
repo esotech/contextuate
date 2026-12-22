@@ -2,6 +2,28 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.3.2] - 2026-12-21
+
+### Changed
+- **Forkestrator phase-prefixed thread titles (`cli/agy-fork.mjs`, PR `#55`):** Prefixed Forkestrator conversation titles with `[P0/N]` / `[Pk/N]` via `formatPhaseTitle()` so phase numbers stay visible in narrow Antigravity sidebars instead of getting truncated as trailing suffixes, stamped `annotations.title` on Phase 0 during `ctxu8 agy fork init`, and prevented double-prefixing when an explicit `--title` already carries a phase prefix.
+
+## [3.3.1] - 2026-12-18
+
+### Added
+- **Bundled Antigravity skill sync (`ctxu8 hooks install|check|status|uninstall --harness antigravity`):** `cli/hooks.mjs` now copies all 4 bundled skills (`ctxu8-agy-conversations`, `ctxu8-agy-daemon`, `gemini-forkestrator`, `gemini-orchestrator`) into `~/.gemini/config/skills/<id>/` with a `.contextuate-managed.json` ownership marker, cleanly replaces dangling or Contextuate-managed symlinks, protects unmanaged user-owned skills, detects missing or drifted skill files during `check`/`status`, and removes only Contextuate-managed skills on `uninstall`.
+
+### Fixed
+- **Post-upgrade hook & skill re-sync (`cli/update-check.mjs` & `package.json` `postinstall`):** Successful interactive upgrades in `maybeCheckForUpdate` and global non-git `npm install -g` upgrades now automatically re-sync `session-guard.mjs` and all bundled Antigravity skills whenever Antigravity hooks are already installed.
+
+## [3.3.0] - 2026-12-18
+
+### Added
+- **Gemini Forkestrator (`ctxu8 agy fork` & `gemini-forkestrator` skill, PR `#48`):** Added deterministic multi-phase session chaining for Antigravity (`init`, `next`, `status`, `list`, `search`, `close`, `prune`), storing group manifests, static `spec.md`, living `handoff.md`, and per-phase session snapshots under `~/.contextuate/forkestrator/<groupId>/` with `auto` and `gated` modes, `--group` conversation tagging, `session-guard.mjs` phase-running sync, and structured `forkestrator` defaults in `~/.contextuate/config.json`.
+- **Gemini Helium model & thinking-level support (PR `#49`):** Added full support for `gemini-helium-{low,medium,high,xhigh}` across `gemini-orchestrator/SKILL.md`, `session-guard.mjs`, `cli/agy-conversation.mjs`, and `harnesses/antigravity/STANDARD.md`, including family-default thinking selection when `--thinking` is omitted (`helium` -> `high`; `neon`/`carbon`/`hydrogen` -> `medium`), `gemini-4-helium*` alias normalization, and native Orchestrator (`Neon` planner + `Helium` executor) guidance.
+
+### Fixed
+- **Model guard & resolution edge cases (PR `#48`, PR `#49`):** Fixed `HIGH_BURN_MODEL_RE` in `session-guard.mjs` so `gemini-helium-xhigh` is not falsely flagged as high-burn, closed a `PreToolUse` blind spot for raw `gemini-pro-orchestrator` (Carbon), prevented `ctxu8 agy fork next` from downgrading explicit/suffixed/orchestrator models via `forkCfg.defaultThinking`, made bare `--model orchestrator` prefer `gemini-pro-orchestrator-neon` over Carbon, fixed offline `--thinking` suffix swapping, and prevented `resolveDefaultModel()` from falling back to Carbon.
+
 ## [3.2.6] - 2026-12-16
 
 ### Added

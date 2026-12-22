@@ -9,6 +9,7 @@ Public, vendor-neutral open-source repository for **Contextuate v3** (`@esotech/
 3. **Self-Enforced Budgets:** Keep this file `<= 6 KB`, every `SKILL.md` body `<= 3.5 KB` and `description <= 240` chars, and `.cache/codebase_index.md <= 8 KB`. Verify with `npm run check:budgets`.
 4. **No Silent Workarounds:** Tag approved temporary workarounds `WORKAROUND(esotech/contextuate#N): ...` and run `npm run debt:sweep`.
 5. **Structured User Config (`~/.contextuate/config.json`):** Whenever adding a new hook, guard, or configurable CLI feature, always add a structured, self-documenting settings block in `cli/runtime-config.mjs` (`~/.contextuate/config.json`, e.g. `hooks.<name>.{enabled, stages, settings}`) with descriptive field names and safe defaults so users can inspect and override every knob cleanly.
+6. **Local Install Smoke Test Before Release:** Before cutting or merging a release PR, always test installing locally on the dev machine (`node cli/contextuate.mjs hooks install --harness antigravity --no-update-check && node cli/contextuate.mjs hooks check --harness antigravity --no-update-check`) and verify `npm pack --dry-run` includes all bundled hooks and skills.
 
 ## Commands
 
@@ -18,6 +19,7 @@ Public, vendor-neutral open-source repository for **Contextuate v3** (`@esotech/
 | Public-boundary leak gate | `npm run test:boundary` |
 | Check repo budgets | `npm run check:budgets` |
 | Run debt sweep | `npm run debt:sweep` |
+| Local install smoke test | `node cli/contextuate.mjs hooks install --harness antigravity --no-update-check && node cli/contextuate.mjs hooks check --harness antigravity --no-update-check` |
 | Generate local index | `node cli/contextuate.mjs index-repo .` |
 
 ## Architecture Map

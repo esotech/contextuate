@@ -18,6 +18,19 @@ import { getForkestratorConfig, getForkestratorDir } from './runtime-config.mjs'
 
 const MANIFEST_VERSION = 1;
 const VALID_SUBACTIONS = new Set(['init', 'next', 'spawn', 'status', 'list', 'search', 'close', 'prune']);
+const PHASE_PREFIX_RE = /^\[?\s*(?:phase|p)\s*\d+(?:\s*\/\s*\d+)?\s*(?:\]|[:—–-])\s*/i;
+
+export function formatPhaseTitle({ phase, totalPhases, title, subtitle = '' }) {
+  const phaseNum = Math.max(0, Math.trunc(Number(phase) || 0));
+  const total = Math.trunc(Number(totalPhases) || 0);
+  const prefix = total > 0 ? `[P${phaseNum}/${total}]` : `[P${phaseNum}]`;
+  const cleanTitle = String(title || '').trim();
+  const cleanSub = String(subtitle || '').trim();
+  const body = cleanSub ? `${cleanTitle} (${cleanSub})` : cleanTitle;
+  if (!body) return prefix;
+  if (PHASE_PREFIX_RE.test(body)) return body;
+  return `${prefix} ${body}`;
+}
 
 function isoNow(now = null) {
   if (now instanceof Date) return now.toISOString();
@@ -387,6 +400,12 @@ async function handleInit(opts) {
   writeTextAtomic(paths.specPath, specContent);
   writeTextAtomic(paths.handoffPath, handoffContent);
 
+  const originTitle = formatPhaseTitle({
+    phase: 0,
+    totalPhases,
+    title: opts.title,
+  });
+
   let stampedOrigin = false;
   if (originSessionId && hasLiveService(opts) && !opts.noService) {
     try {
@@ -394,7 +413,7 @@ async function handleInit(opts) {
         'UpdateConversation',
         {
           conversationId: originSessionId,
-          annotations: { conversationGroupId: groupId },
+          annotations: { conversationGroupId: groupId, title: originTitle },
         },
         opts,
       );
@@ -408,7 +427,7 @@ async function handleInit(opts) {
     phase: 0,
     sessionId: originSessionId,
     parentSessionId: null,
-    title: `${opts.title} — Phase 0 (Origin)`,
+    title: originTitle,
     model: null,
     status: 'running',
     commitSha: gitInfo.commitSha,
@@ -534,9 +553,12 @@ async function handleNext(opts) {
 
   const gateMode =
     opts.gateMode === 'gated' || opts.gateMode === 'auto' ? opts.gateMode : manifest.gateMode || forkCfg.defaultGateMode;
-  const phaseTitle =
-    opts.title ||
-    `${manifest.title} — Phase ${nextPhase}/${manifest.totalPhases}${opts.subtitle ? ` (${opts.subtitle})` : ''}`;
+  const phaseTitle = formatPhaseTitle({
+    phase: nextPhase,
+    totalPhases: manifest.totalPhases,
+    title: opts.title || manifest.title,
+    subtitle: opts.title ? '' : opts.subtitle || '',
+  });
 
   const projectTarget = opts.projectId
     ? resolveProjectTarget(opts, env)

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  formatPhaseTitle,
   markForkestratorSessionRunning,
   parseForkArgs,
   runFork,
@@ -164,6 +165,12 @@ test('fork init -> next -> idempotency -> depth cap -> search -> close -> prune 
   assert.equal(initRes.ok, true);
   assert.equal(initRes.groupId, 'ui-mig-1');
   assert.equal(initRes.stampedOrigin, true);
+  assert.equal(initRes.manifest.phases[0].title, '[P0/2] UI Migration');
+  const originUpdate = calls.find(
+    (c) => c.method === 'UpdateConversation' && c.body.conversationId === originId,
+  );
+  assert.equal(originUpdate.body.annotations.conversationGroupId, 'ui-mig-1');
+  assert.equal(originUpdate.body.annotations.title, '[P0/2] UI Migration');
   assert.ok(fs.existsSync(initRes.paths.manifestPath));
   assert.ok(fs.existsSync(initRes.paths.specPath));
   assert.ok(fs.existsSync(initRes.paths.handoffPath));
@@ -190,9 +197,10 @@ test('fork init -> next -> idempotency -> depth cap -> search -> close -> prune 
   const handoffText = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
   assert.match(handoffText, /Use workspace inherit for worktree workers/);
 
-  // Verify CreateConversation got Forkestrator header + tags + UpdateConversation got groupId
+  // Verify CreateConversation got phase-prefixed title + Forkestrator header + tags + UpdateConversation got groupId
   const createCall = calls.find((c) => c.method === 'CreateConversation');
   assert.ok(createCall);
+  assert.equal(createCall.body.title, '[P1/2] UI Migration (Core Nav)');
   assert.match(createCall.body.prompt[0].text, /^\[Forkestrator group=ui-mig-1 phase=1\/2/);
   assert.ok(createCall.body.tags.includes('fork:ui-mig-1'));
   const groupUpdate = calls.find(
@@ -753,4 +761,27 @@ test('session-guard honors forkestrator.enabled, rejects dot group IDs, and reso
   assert.equal(fs.existsSync(baseDir), true);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('formatPhaseTitle prefixes phase cleanly and avoids double-prefixing', () => {
+  assert.equal(
+    formatPhaseTitle({ phase: 0, totalPhases: 4, title: 'UI Migration' }),
+    '[P0/4] UI Migration',
+  );
+  assert.equal(
+    formatPhaseTitle({ phase: 2, totalPhases: 4, title: 'UI Migration', subtitle: 'API Routes' }),
+    '[P2/4] UI Migration (API Routes)',
+  );
+  assert.equal(
+    formatPhaseTitle({ phase: 3, totalPhases: 0, title: 'Ad-hoc Phase' }),
+    '[P3] Ad-hoc Phase',
+  );
+  assert.equal(
+    formatPhaseTitle({ phase: 1, totalPhases: 4, title: '[P1/4] Already Prefixed' }),
+    '[P1/4] Already Prefixed',
+  );
+  assert.equal(
+    formatPhaseTitle({ phase: 1, totalPhases: 4, title: 'Phase 1: Custom' }),
+    'Phase 1: Custom',
+  );
 });
