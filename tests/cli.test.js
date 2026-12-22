@@ -10,7 +10,13 @@ import { runLinkAgents } from '../cli/link-agents.mjs';
 import { runCheckBudgets } from '../cli/check-budgets.mjs';
 import { runDebtSweep } from '../cli/debt-sweep.mjs';
 import { runIndexRepo } from '../cli/index-repo.mjs';
-import { antigravityPaths, isNodeInNonInteractivePath, runHooks } from '../cli/hooks.mjs';
+import {
+  SKILL_MARKER_FILE,
+  antigravityPaths,
+  isNodeInNonInteractivePath,
+  resyncInstalledAntigravityHooks,
+  runHooks,
+} from '../cli/hooks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -722,6 +728,142 @@ test('hooks reports not-implemented on explicit claude/codex install/uninstall a
     assert.equal(agyRes.ok, true);
     assert.equal(claudeRes.notImplemented, true);
     assert.equal(claudeRes.skipped, true);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('hooks --harness antigravity syncs, checks (clean + drift + missing), protects unmanaged skills, replaces symlinks, and uninstalls all 4 bundled skills via --home', () => {
+  const fakeHome = makeTempDir('ctx-agy-skills-');
+  const expectedSkills = [
+    'ctxu8-agy-conversations',
+    'ctxu8-agy-daemon',
+    'gemini-forkestrator',
+    'gemini-orchestrator',
+  ];
+  const skillsDir = path.join(fakeHome, '.gemini', 'config', 'skills');
+  const cliPath = path.join(REPO_ROOT, 'cli', 'contextuate.mjs');
+  const cliEnv = { ...process.env, CONTEXTUATE_NO_UPDATE_CHECK: '1' };
+
+  try {
+    // Seed a dangling symlink AND a legacy symlink pointing into the repo's bundled skills dir,
+    // plus an unrelated user-owned skill directory that must never be touched.
+    fs.mkdirSync(skillsDir, { recursive: true });
+    const unrelatedSkillDir = path.join(skillsDir, 'custom-user-skill');
+    fs.mkdirSync(unrelatedSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(unrelatedSkillDir, 'SKILL.md'), '# Custom User Skill\n', 'utf8');
+
+    const danglingTarget = path.join(fakeHome, 'nonexistent-target');
+    fs.symlinkSync(danglingTarget, path.join(skillsDir, 'ctxu8-agy-daemon'));
+    fs.symlinkSync(
+      path.join(REPO_ROOT, 'harnesses', 'antigravity', 'skills', 'gemini-orchestrator'),
+      path.join(skillsDir, 'gemini-orchestrator')
+    );
+
+    // 1. Install via CLI with --home <tmpDir>
+    const cliInstall = spawnSync(
+      process.execPath,
+      [cliPath, 'hooks', 'install', '--harness', 'antigravity', '--home', fakeHome],
+      { encoding: 'utf8', env: cliEnv }
+    );
+    assert.equal(cliInstall.status, 0, `CLI install failed: ${cliInstall.stderr}`);
+    assert.match(cliInstall.stdout, /4\/4 bundled skills/);
+
+    // Verify all 4 bundled skills exist as real directories with matching SKILL.md and ownership marker
+    for (const id of expectedSkills) {
+      const dest = path.join(skillsDir, id);
+      assert.equal(fs.lstatSync(dest).isDirectory(), true, `${id} should be a copied directory, not a symlink`);
+      const srcContent = fs.readFileSync(
+        path.join(REPO_ROOT, 'harnesses', 'antigravity', 'skills', id, 'SKILL.md'),
+        'utf8'
+      );
+      const destContent = fs.readFileSync(path.join(dest, 'SKILL.md'), 'utf8');
+      assert.equal(destContent, srcContent, `${id}/SKILL.md should match source`);
+      const marker = JSON.parse(fs.readFileSync(path.join(dest, SKILL_MARKER_FILE), 'utf8'));
+      assert.equal(marker.managedBy, '@esotech/contextuate');
+      assert.equal(marker.skill, id);
+    }
+
+    // 2. Check clean via CLI
+    const cliCheckClean = spawnSync(
+      process.execPath,
+      [cliPath, 'hooks', 'check', '--harness', 'antigravity', '--home', fakeHome],
+      { encoding: 'utf8', env: cliEnv }
+    );
+    assert.equal(cliCheckClean.status, 0, `CLI check clean failed: ${cliCheckClean.stdout}\n${cliCheckClean.stderr}`);
+    assert.match(cliCheckClean.stdout, /4\/4 bundled skills current/);
+
+    // 3. Introduce SKILL.md drift in one skill and delete another -> check must fail and report both
+    fs.writeFileSync(path.join(skillsDir, 'gemini-forkestrator', 'SKILL.md'), '# stale old version\n', 'utf8');
+    fs.rmSync(path.join(skillsDir, 'ctxu8-agy-conversations'), { recursive: true, force: true });
+
+    const driftedCheck = runHooks('check', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(driftedCheck.ok, false);
+    assert.equal(driftedCheck.results[0].skillsOk, false);
+    assert.deepEqual(driftedCheck.results[0].skills.drifted, ['gemini-forkestrator']);
+    assert.deepEqual(driftedCheck.results[0].skills.missing, ['ctxu8-agy-conversations']);
+
+    // 4. resyncInstalledAntigravityHooks heals drift when session-guard.mjs is installed
+    const resynced = resyncInstalledAntigravityHooks({
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(resynced.ok, true);
+    const healedCheck = runHooks('check', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(healedCheck.ok, true);
+    assert.equal(healedCheck.results[0].skillsOk, true);
+
+    // 5. Unmanaged same-named skill directory must not be clobbered on install or deleted on uninstall
+    const unmanagedDir = path.join(skillsDir, 'gemini-orchestrator');
+    fs.rmSync(unmanagedDir, { recursive: true, force: true });
+    fs.mkdirSync(unmanagedDir, { recursive: true });
+    fs.writeFileSync(path.join(unmanagedDir, 'SKILL.md'), '# User custom override\n', 'utf8');
+
+    const reinstall = runHooks('install', {
+      harness: 'antigravity',
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(reinstall.ok, true);
+    assert.deepEqual(reinstall.results[0].skills.skippedUnmanaged, ['gemini-orchestrator']);
+    assert.equal(
+      fs.readFileSync(path.join(unmanagedDir, 'SKILL.md'), 'utf8'),
+      '# User custom override\n'
+    );
+
+    // 6. Uninstall removes only Contextuate-managed skills and preserves unmanaged + unrelated user skills
+    const cliUninstall = spawnSync(
+      process.execPath,
+      [cliPath, 'hooks', 'uninstall', '--harness', 'antigravity', '--home', fakeHome],
+      { encoding: 'utf8', env: cliEnv }
+    );
+    assert.equal(cliUninstall.status, 0, `CLI uninstall failed: ${cliUninstall.stderr}`);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'ctxu8-agy-conversations')), false);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'ctxu8-agy-daemon')), false);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'gemini-forkestrator')), false);
+    assert.equal(fs.existsSync(unmanagedDir), true, 'unmanaged skill must not be deleted');
+    assert.equal(fs.existsSync(unrelatedSkillDir), true, 'unrelated user skill must not be deleted');
+
+    // 7. resyncInstalledAntigravityHooks skips cleanly when session-guard.mjs is not installed
+    const skippedResync = resyncInstalledAntigravityHooks({
+      homeDir: fakeHome,
+      checkNodePath: () => true,
+      quiet: true,
+    });
+    assert.equal(skippedResync.skipped, true);
+    assert.equal(skippedResync.reason, 'not-installed');
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
