@@ -440,7 +440,8 @@ ctxu8 config set updates.intervalMinutes 60</code><button class="copy-btn" type=
                         <p>Surface-safe conversation management over <code>$ANTIGRAVITY_LS_ADDRESS</code> with project name/folder/UUID resolution, clickable <code>conversation://</code> links, and 5-minute single-use <code>0600</code> delete nonces.</p>
                         <ul class="flag-list">
                             <li><code>list</code> / <code>find &lt;q&gt;</code> / <code>get &lt;q&gt;</code> — Search &amp; inspect threads (<code>--project</code>, <code>--tags</code>, <code>--include-archived</code>, <code>--json</code>).</li>
-                            <li><code>create</code> / <code>update</code> / <code>copy</code> — Spawn, annotate, pin, star, or handoff-copy with <code>--model</code>, <code>--thinking</code>, <code>--group</code>, <code>--prompt</code>.</li>
+                            <li><code>create</code> / <code>update</code> / <code>copy</code> — Spawn, annotate, pin, star, or handoff-copy with <code>--model</code>, <code>--thinking</code>, <code>--group</code>, <code>--prompt</code>, <code>--stamp-source [mode]</code>, <code>--archive-source</code>.</li>
+                            <li><code>stamp &lt;q&gt;</code> — Date-stamp retired thread titles (<code>--mode range|last|created</code>, <code>--archive</code>, <code>--to &lt;id&gt;</code> / <code>--to-current</code>, <code>--keep-existing</code>).</li>
                             <li><code>archive</code> / <code>unarchive</code> / <code>delete --confirm &lt;token&gt;</code> — Safe lifecycle controls.</li>
                             <li><code>models</code> / <code>projects [q]</code> — Live <code>agy models</code> list &amp; project discovery (<code>*</code> marks current).</li>
                         </ul>
@@ -453,7 +454,7 @@ ctxu8 config set updates.intervalMinutes 60</code><button class="copy-btn" type=
                             <li><code>fork init</code> — Create group &amp; register Phase 0 (<code>--title</code>, <code>--phases</code>, <code>--gate auto|gated</code>, <code>--worktree</code>, <code>--branch</code>).</li>
                             <li><code>fork next [groupId]</code> — Atomically update handoff + snapshot + spawn next phase (<code>--phase</code>, <code>--subtitle</code>, <code>--model</code>, <code>--thinking</code>, <code>--dry-run</code>).</li>
                             <li><code>fork status</code> / <code>list</code> / <code>search &lt;q&gt;</code> — Inspect ledgers, commits, and saved artifacts (<code>--live</code>).</li>
-                            <li><code>fork close</code> / <code>prune</code> — Complete a group or prune old folders (<code>--older-than &lt;Nd&gt;</code>, <code>--dry-run</code>).</li>
+                            <li><code>fork close</code> / <code>prune</code> — Complete a group (<code>--stamp [mode]</code>, <code>--archive</code>) or prune old folders (<code>--older-than &lt;Nd&gt;</code>, <code>--dry-run</code>).</li>
                         </ul>
                     </div>
                 </div>

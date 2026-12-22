@@ -42,6 +42,14 @@ test('ensureUserConfig creates ~/.contextuate/config.json with runtime metadata 
     assert.equal(config.hooks.sessionGuard.settings.staleCacheMode, 'nudge');
     assert.equal(config.hooks.sessionGuard.settings.contextCeilingMode, 'nudge');
     assert.equal(config.hooks.sessionGuard.settings.staleCacheLargeThreadIdleMinutes, 60);
+    assert.equal(config.hooks.sessionGuard.settings.forkStampSourceDate, 'range');
+    assert.equal(config.hooks.sessionGuard.settings.forkArchiveSource, false);
+    assert.equal(config.forkestrator.stampTitlesOnClose, false);
+
+    const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
+    assert.match(readme, /forkStampSourceDate/);
+    assert.match(readme, /forkArchiveSource/);
+    assert.match(readme, /stampTitlesOnClose/);
 
     const onDisk = loadUserConfig(cfgPath);
     assert.equal(onDisk.updates.intervalMinutes, MIN_UPDATE_INTERVAL_MIN);
