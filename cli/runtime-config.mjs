@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeStampMode } from './conversation-titles.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -30,6 +31,8 @@ export const DEFAULT_SESSION_GUARD_HOOK = Object.freeze({
     contextCeilingMode: 'nudge',
     contextCeilingTokens: 250_000,
     contextCeilingStepTokens: 100_000,
+    forkStampSourceDate: 'range',
+    forkArchiveSource: false,
   }),
 });
 
@@ -41,6 +44,7 @@ export const DEFAULT_FORKESTRATOR_CONFIG = Object.freeze({
   defaultThinking: 'medium',
   snapshotHandoff: true,
   autoArchiveOnClose: false,
+  stampTitlesOnClose: false,
   requireCleanGit: false,
 });
 
@@ -77,6 +81,7 @@ export function getForkestratorConfig(options = {}) {
         : DEFAULT_FORKESTRATOR_CONFIG.defaultThinking,
     snapshotHandoff: user.snapshotHandoff !== false,
     autoArchiveOnClose: user.autoArchiveOnClose === true,
+    stampTitlesOnClose: user.stampTitlesOnClose === true,
     requireCleanGit: user.requireCleanGit === true,
   };
 }
@@ -294,6 +299,11 @@ export function ensureUserConfig(options = {}) {
         settings: {
           ...DEFAULT_SESSION_GUARD_HOOK.settings,
           ...prevSettings,
+          forkStampSourceDate: normalizeStampMode(
+            prevSettings.forkStampSourceDate,
+            DEFAULT_SESSION_GUARD_HOOK.settings.forkStampSourceDate
+          ),
+          forkArchiveSource: prevSettings.forkArchiveSource === true,
         },
       },
     },
@@ -308,6 +318,7 @@ export function ensureUserConfig(options = {}) {
           : DEFAULT_FORKESTRATOR_CONFIG.maxPhases,
       snapshotHandoff: prevFork.snapshotHandoff !== false,
       autoArchiveOnClose: prevFork.autoArchiveOnClose === true,
+      stampTitlesOnClose: prevFork.stampTitlesOnClose === true,
       requireCleanGit: prevFork.requireCleanGit === true,
     },
   };
@@ -351,6 +362,8 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`settings.contextNudgeTokens\` (\`180000\`) — Set to \`0\` to disable.
   - \`settings.contextCeilingMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking checkpoint banner or hard-stop at ceiling bands.
   - \`settings.contextCeilingTokens\` (\`250000\`) / \`contextCeilingStepTokens\` (\`100000\`) — Set \`contextCeilingTokens\` to \`0\` to disable.
+  - \`settings.forkStampSourceDate\` (\`"range"\` | \`"last"\` | \`"created"\` | \`"off"\`, default \`"range"\`) — Date-stamp retired source conversation titles and carry the clean base title onto fresh \`!fork\` rollover threads.
+  - \`settings.forkArchiveSource\` (\`false\`) — Also pass \`--archive\` when stamping retired \`!fork\` source threads (pinned threads are preserved).
 - \`forkestrator\`
   - \`enabled\` (\`true\`) — Enable \`ctxu8 agy fork\` phased orchestration and session-start status tracking.
   - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` spawns the next phase immediately; \`"gated"\` creates it idle for human confirmation.
@@ -358,6 +371,7 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`defaultModel\` (\`"gemini-4-neon-medium"\`) / \`defaultThinking\` (\`"medium"\`) — Default model & thinking level for spawned phases.
   - \`snapshotHandoff\` (\`true\`) — Snapshot \`artifacts/handoff.md\` into \`sessions/<NN>-<id>.handoff.md\` at every phase transition.
   - \`autoArchiveOnClose\` (\`false\`) — Archive completed AGY phase conversations automatically on \`ctxu8 agy fork close\`.
+  - \`stampTitlesOnClose\` (\`false\`) — Date-stamp completed AGY phase conversation titles automatically on \`ctxu8 agy fork close\`.
   - \`requireCleanGit\` (\`false\`) — Require clean \`git status\` before \`ctxu8 agy fork next\` spawns the next phase.
 `;
   try {
@@ -437,7 +451,15 @@ export function runConfig(parsed, options = {}) {
     if (action === 'set' && value === undefined) {
       return { ok: false, error: 'Missing value for `config set <key> <value>`.' };
     }
-    setNested(config, key, nextVal);
+    if (key === 'hooks.sessionGuard.settings.forkStampSourceDate') {
+      try {
+        setNested(config, key, normalizeStampMode(nextVal, 'range', { strict: true }));
+      } catch (err) {
+        return { ok: false, error: err.message };
+      }
+    } else {
+      setNested(config, key, nextVal);
+    }
     if (key === 'updates.intervalMinutes') {
       config.updates.intervalMinutes = clampUpdateInterval(config.updates.intervalMinutes);
     }

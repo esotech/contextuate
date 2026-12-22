@@ -6,9 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAgyBin } from './agy.mjs';
+import {
+  cleanSuccessorTitle,
+  formatStampedTitle,
+  normalizeStampMode,
+} from './conversation-titles.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEX_PREFIX_RE = /^[0-9a-f]{6,32}$/i;
+const HEX_PREFIX_RE = /^[0-9a-f][0-9a-f-]{5,34}$/i;
 const THINKING_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
 const THINKING_LABEL_RE = /\((low|medium|high|xhigh|max)\)\s*$/i;
 const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]|\r/g;
@@ -522,7 +527,7 @@ export async function callConversationService(method, body = {}, options = {}) {
   }
 
   const normalizedAddress = normalizeLoopbackAddress(lsAddress, options.platform);
-  const timeoutMs = options.timeoutMs === undefined ? 15000 : Number(options.timeoutMs);
+  const timeoutMs = options.timeoutMs === undefined ? 30000 : Number(options.timeoutMs);
   const signal =
     options.signal ||
     (Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
@@ -665,11 +670,96 @@ export function scoreConversationMatch(conv, query) {
   return { score: 0, matchType: 'none' };
 }
 
+function isTimeoutError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    code === 'ABORT_ERR' ||
+    /timeout|timed out|aborted/i.test(msg)
+  );
+}
+
+/**
+ * Fast-path (< 5ms) local UUID-prefix resolution scanning Antigravity brain directories
+ * and session-guard state before falling back to paginated ListConversations.
+ * Detects ambiguity across sources and returns `{ uniqueId, candidates }`.
+ */
+export function resolveLocalUuidPrefix(prefix, options = {}) {
+  const q = String(prefix || '').trim().toLowerCase();
+  if (!q || !HEX_PREFIX_RE.test(q) || isUuid(q)) {
+    return { uniqueId: null, candidates: [] };
+  }
+
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || env.HOME || env.USERPROFILE || os.homedir();
+  const appDataDir = (options.appDataDir || env.ANTIGRAVITY_APP_DATA_DIR || '').trim();
+
+  const brainDirs = Array.isArray(options.brainDirs)
+    ? options.brainDirs
+    : [
+        ...(appDataDir ? [path.join(appDataDir, 'brain')] : []),
+        path.join(homeDir, '.gemini', 'antigravity-cli', 'brain'),
+        path.join(homeDir, '.gemini', 'antigravity', 'brain'),
+        path.join(homeDir, '.gemini', 'antigravity-ide', 'brain'),
+      ];
+
+  const seenDirs = new Set();
+  const matches = new Set();
+
+  for (const dir of brainDirs) {
+    if (!dir) continue;
+    const resolved = path.resolve(dir);
+    if (seenDirs.has(resolved)) continue;
+    seenDirs.add(resolved);
+    try {
+      if (!fs.existsSync(resolved)) continue;
+      for (const entry of fs.readdirSync(resolved, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const name = entry.name.toLowerCase();
+        if (UUID_RE.test(name) && name.startsWith(q)) {
+          matches.add(name);
+        }
+      }
+    } catch {}
+  }
+
+  const statePath =
+    options.statePath !== undefined
+      ? options.statePath
+      : path.join(homeDir, '.gemini', 'config', 'scripts', '.session-guard-state.json');
+  if (statePath) {
+    try {
+      if (fs.existsSync(statePath)) {
+        const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          for (const key of Object.keys(raw)) {
+            const lower = key.toLowerCase();
+            if (UUID_RE.test(lower) && lower.startsWith(q)) {
+              matches.add(lower);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const candidates = [...matches].sort();
+  return {
+    uniqueId: candidates.length === 1 ? candidates[0] : null,
+    candidates,
+  };
+}
+
 async function listAllMatchingPages(options = {}) {
-  const pageSize = Math.min(100, Math.max(1, options.pageSize || 100));
+  let pageSize = Math.min(100, Math.max(1, options.pageSize || 100));
   const maxPages = Math.max(1, options.maxPages || 10);
   const all = [];
   let pageToken = '';
+  let retriedSmallPage = false;
 
   for (let page = 0; page < maxPages; page++) {
     const payload = { pageSize };
@@ -679,7 +769,18 @@ async function listAllMatchingPages(options = {}) {
     if (options.tags?.length) payload.tags = options.tags;
     if (options.includeArchived) payload.includeArchived = true;
 
-    const res = await callConversationService('ListConversations', payload, options);
+    let res;
+    try {
+      res = await callConversationService('ListConversations', payload, options);
+    } catch (err) {
+      if (!retriedSmallPage && pageSize > 20 && isTimeoutError(err)) {
+        retriedSmallPage = true;
+        pageSize = 20;
+        page -= 1;
+        continue;
+      }
+      throw err;
+    }
     const batch = Array.isArray(res.conversations) ? res.conversations : [];
     all.push(...batch);
 
@@ -704,6 +805,28 @@ export async function findConversations(query, options = {}) {
       matches: [{ conversation: conv, score: 1000, matchType: 'uuid' }],
       best: conv,
     };
+  }
+
+  // Fast-path (< 5ms) for unique local short hex/UUID prefixes before paginating ListConversations.
+  if (!options.all && !options.skipLocalPrefixLookup && HEX_PREFIX_RE.test(trimmed)) {
+    const local = resolveLocalUuidPrefix(trimmed, options);
+    if (local.uniqueId) {
+      try {
+        const conv = await callConversationService('GetConversation', { conversationId: local.uniqueId }, options);
+        const matchesProject =
+          !options.projectId ||
+          String(conv?.metadata?.projectId || '').toLowerCase() === String(options.projectId).toLowerCase();
+        if (conv?.id && matchesProject) {
+          return {
+            query: trimmed,
+            directUuid: true,
+            fastPath: 'local-prefix',
+            matches: [{ conversation: conv, score: 450, matchType: 'uuid-prefix' }],
+            best: conv,
+          };
+        }
+      } catch {}
+    }
   }
 
   const conversations = await listAllMatchingPages({
@@ -761,7 +884,7 @@ function parsePosInt(raw, flagName) {
   return Number.parseInt(raw, 10);
 }
 
-function parseSubcommandFlags(argv, { valueFlags = {}, boolFlags = {}, positional = true } = {}) {
+function parseSubcommandFlags(argv, { valueFlags = {}, optionalValueFlags = {}, boolFlags = {}, positional = true } = {}) {
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -778,6 +901,21 @@ function parseSubcommandFlags(argv, { valueFlags = {}, boolFlags = {}, positiona
         valueFlags[key](val);
         continue;
       }
+      if (optionalValueFlags[key]) {
+        optionalValueFlags[key].apply(val);
+        continue;
+      }
+    }
+
+    if (optionalValueFlags[arg]) {
+      const spec = optionalValueFlags[arg];
+      const next = i + 1 < argv.length ? argv[i + 1] : '';
+      if (next && !next.startsWith('-') && spec.accepts(next)) {
+        spec.apply(argv[++i]);
+      } else {
+        spec.apply(spec.defaultValue);
+      }
+      continue;
     }
 
     if (valueFlags[arg]) {
@@ -808,6 +946,7 @@ const VALID_SUBACTIONS = new Set([
   'unarchive',
   'delete',
   'copy',
+  'stamp',
   'models',
   'projects',
 ]);
@@ -849,6 +988,13 @@ export function parseConversationArgs(argv) {
     tags: [],
     confirm: '',
     noProvenance: false,
+    mode: '',
+    to: '',
+    toCurrent: false,
+    keepExisting: false,
+    force: false,
+    stampSource: '',
+    archiveSource: false,
     group: undefined,
     archived: undefined,
     pinned: undefined,
@@ -929,6 +1075,22 @@ export function parseConversationArgs(argv) {
     '--group': (v) => {
       opts.group = v;
     },
+    '--mode': (v) => {
+      opts.mode = normalizeStampMode(v, 'range', { strict: true });
+    },
+    '--to': (v) => {
+      opts.to = v;
+    },
+  };
+
+  const optionalValueFlags = {
+    '--stamp-source': {
+      defaultValue: 'range',
+      accepts: (v) => ['range', 'last', 'created', 'off'].includes(String(v).trim().toLowerCase()),
+      apply: (v) => {
+        opts.stampSource = normalizeStampMode(v, 'range', { strict: true });
+      },
+    },
   };
 
   const extraBoolFlags = {
@@ -965,10 +1127,23 @@ export function parseConversationArgs(argv) {
     '--no-provenance': () => {
       opts.noProvenance = true;
     },
+    '--to-current': () => {
+      opts.toCurrent = true;
+    },
+    '--keep-existing': () => {
+      opts.keepExisting = true;
+    },
+    '--force': () => {
+      opts.force = true;
+    },
+    '--archive-source': () => {
+      opts.archiveSource = true;
+    },
   };
 
   const positionals = parseSubcommandFlags(rest, {
     valueFlags: { ...commonValueFlags, ...extraValueFlags },
+    optionalValueFlags,
     boolFlags: { ...commonBoolFlags, ...extraBoolFlags },
     positional: subaction !== 'list' && subaction !== 'create' && subaction !== 'models',
   });
@@ -1343,6 +1518,148 @@ async function handleDelete(opts) {
   return { ok: true, deleted: true, conversationId: target.id, title: displayTitle(target) };
 }
 
+async function stampConversationRecord(source, { mode = 'range', archive = false, force = false, now = null, callOpts = {} } = {}) {
+  const effectiveMode = normalizeStampMode(mode, 'range', { strict: true });
+  const prevTitle = displayTitle(source);
+  const baseTitle = cleanSuccessorTitle(prevTitle);
+  const stampedTitle =
+    effectiveMode === 'off'
+      ? prevTitle
+      : formatStampedTitle(prevTitle, {
+          createTime: source.metadata?.createTime,
+          updateTime: source.state?.updateTime,
+          mode: effectiveMode,
+          now,
+        });
+
+  const annotations = {};
+  if (effectiveMode !== 'off' && stampedTitle) {
+    annotations.title = stampedTitle;
+  }
+
+  let archived = false;
+  let skippedArchiveReason = null;
+  if (archive) {
+    if (source.annotations?.pinned && !force) {
+      skippedArchiveReason = 'pinned';
+    } else {
+      annotations.archived = true;
+      archived = true;
+    }
+  }
+
+  let updated = source;
+  if (Object.keys(annotations).length > 0) {
+    const res = await callConversationService(
+      'UpdateConversation',
+      { conversationId: source.id, annotations },
+      callOpts,
+    );
+    updated = res.conversation || res;
+  }
+
+  return {
+    conversationId: source.id,
+    previousTitle: prevTitle,
+    baseTitle,
+    stampedTitle,
+    mode: effectiveMode,
+    archived,
+    skippedArchiveReason,
+    conversation: updated,
+  };
+}
+
+async function handleStamp(opts) {
+  const cfg = resolveServiceConfig(opts);
+  const mode = normalizeStampMode(opts.mode || 'range', 'range', { strict: true });
+  const found = await findConversations(opts.query, opts);
+  if (!found.best) {
+    const msg = `No conversation matched "${opts.query}".`;
+    emitOutput(opts, msg, { ok: false, query: opts.query });
+    return { ok: false, error: msg };
+  }
+
+  const source = found.directUuid
+    ? found.best
+    : await callConversationService('GetConversation', { conversationId: found.best.id }, opts);
+
+  const stamped = await stampConversationRecord(source, {
+    mode,
+    archive: opts.archived === true,
+    force: opts.force === true,
+    now: opts.now,
+    callOpts: opts,
+  });
+
+  // Optional title carry-over to target thread (--to <query|uuid> or --to-current).
+  // Overwrites target annotations.title by default (Antigravity auto-populates annotations.title
+  // seconds into Turn 1), unless --keep-existing is explicitly requested.
+  let carriedTo = null;
+  let carryWarning = null;
+  const rawTarget = opts.to || (opts.toCurrent ? cfg.currentConversationId : '');
+  if (rawTarget) {
+    try {
+      const targetFound = await findConversations(rawTarget, opts);
+      const targetConv = targetFound.best
+        ? targetFound.directUuid
+          ? targetFound.best
+          : await callConversationService('GetConversation', { conversationId: targetFound.best.id }, opts)
+        : null;
+      if (!targetConv) {
+        carryWarning = `Target conversation "${rawTarget}" not found for title carry-over.`;
+      } else if (targetConv.id === source.id) {
+        carriedTo = { conversationId: targetConv.id, skipped: true, reason: 'same-conversation' };
+      } else {
+        const existingTargetTitle = String(targetConv.annotations?.title || '').trim();
+        if (opts.keepExisting && existingTargetTitle && existingTargetTitle !== stamped.baseTitle) {
+          carriedTo = {
+            conversationId: targetConv.id,
+            title: existingTargetTitle,
+            skipped: true,
+            reason: 'keep-existing',
+          };
+        } else {
+          const updTarget = await callConversationService(
+            'UpdateConversation',
+            { conversationId: targetConv.id, annotations: { title: stamped.baseTitle } },
+            opts,
+          );
+          carriedTo = {
+            conversationId: targetConv.id,
+            title: stamped.baseTitle,
+            skipped: false,
+            conversation: updTarget.conversation || updTarget,
+          };
+        }
+      }
+    } catch (err) {
+      carryWarning = `Failed to carry title to "${rawTarget}": ${err?.message || err}`;
+    }
+  }
+
+  const lines = [`Stamped: ${stamped.conversationId}  ${stamped.stampedTitle}`];
+  if (stamped.archived) lines.push('Archived: true');
+  if (stamped.skippedArchiveReason) {
+    lines.push(`Archive:  skipped (${stamped.skippedArchiveReason}; pass --force to archive pinned threads)`);
+  }
+  if (carriedTo && !carriedTo.skipped) {
+    lines.push(`Carried:  ${carriedTo.conversationId} -> ${carriedTo.title}`);
+  } else if (carriedTo?.skipped) {
+    lines.push(`Carried:  skipped (${carriedTo.reason})`);
+  }
+  if (carryWarning) lines.push(`Warning:  ${carryWarning}`);
+
+  const result = {
+    ok: true,
+    ...stamped,
+    carriedTo,
+    ...(carryWarning ? { warning: carryWarning } : {}),
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
 async function handleCopy(opts) {
   const cfg = resolveServiceConfig(opts);
   const found = await findConversations(opts.query, opts);
@@ -1362,7 +1679,10 @@ async function handleCopy(opts) {
     : { id: source.metadata?.projectId || cfg.currentProjectId, name: null, project: null, matched: false };
   const targetProjectId = resolvedTargetProject.id || source.metadata?.projectId || cfg.currentProjectId;
   const sourceProjectId = source.metadata?.projectId || cfg.currentProjectId || '';
-  const title = opts.title || `Copy of ${displayTitle(source)}`;
+  const wantSourceStamp = Boolean(opts.stampSource && opts.stampSource !== 'off');
+  const wantSourceArchive = Boolean(opts.archiveSource);
+  const sourceTitle = displayTitle(source);
+  const title = opts.title || (wantSourceStamp || wantSourceArchive ? cleanSuccessorTitle(sourceTitle) : `Copy of ${sourceTitle}`);
   const tags = opts.tags?.length ? opts.tags : source.annotations?.tags || source.metadata?.tags || [];
   const customPrompt = readPromptText(opts);
   const env = opts.env || process.env;
@@ -1370,7 +1690,7 @@ async function handleCopy(opts) {
     verb: 'Copied from',
     conversationId: source.id,
     projectId: sourceProjectId,
-    title: displayTitle(source),
+    title: sourceTitle,
     env,
   });
   const promptText = customPrompt
@@ -1401,13 +1721,31 @@ async function handleCopy(opts) {
 
   const res = await callConversationService('CreateConversation', payload, opts);
   const created = res.conversation || res;
+
+  // Stamp/archive source ONLY after CreateConversation succeeds; degrade non-fatally on error.
+  let sourceStamp = null;
+  let sourceStampWarning = null;
+  if (wantSourceStamp || wantSourceArchive) {
+    try {
+      sourceStamp = await stampConversationRecord(source, {
+        mode: wantSourceStamp ? opts.stampSource : 'off',
+        archive: wantSourceArchive,
+        force: opts.force === true,
+        now: opts.now,
+        callOpts: opts,
+      });
+    } catch (err) {
+      sourceStampWarning = `Source thread ${source.id} was not stamped: ${err?.message || err}`;
+    }
+  }
+
   const url = formatConversationUrl(created.id);
   const markdownLink = formatConversationLink(created, title);
   const effectiveProjectId = created.metadata?.projectId || targetProjectId || null;
   const sourceMeta = buildSessionMetadata({
     conversationId: source.id,
     projectId: sourceProjectId,
-    title: displayTitle(source),
+    title: sourceStamp?.stampedTitle || sourceTitle,
     env,
   });
 
@@ -1419,8 +1757,16 @@ async function handleCopy(opts) {
   if (resolvedModel) lines.push(`Model:   ${resolvedModel}`);
   lines.push(
     `Source:  ${sourceMeta.markdownLink}${sourceMeta.projectId ? ` (project: ${sourceMeta.projectId})` : ''}`,
-    `Tip:     ${LINK_DISPLAY_HINT}`,
   );
+  if (sourceStamp) {
+    lines.push(
+      `Stamped: ${sourceStamp.stampedTitle}${sourceStamp.archived ? ' [archived]' : sourceStamp.skippedArchiveReason ? ` (archive skipped: ${sourceStamp.skippedArchiveReason})` : ''}`,
+    );
+  }
+  if (sourceStampWarning) {
+    lines.push(`Warning: ${sourceStampWarning}`);
+  }
+  lines.push(`Tip:     ${LINK_DISPLAY_HINT}`);
 
   const result = {
     ok: true,
@@ -1433,6 +1779,8 @@ async function handleCopy(opts) {
     sourceConversationId: source.id,
     sourceProjectId: sourceProjectId || null,
     source: sourceMeta,
+    ...(sourceStamp ? { sourceStamp } : {}),
+    ...(sourceStampWarning ? { sourceStampWarning } : {}),
     hint: LINK_DISPLAY_HINT,
     conversation: created,
   };
@@ -1503,6 +1851,7 @@ export async function runConversation(opts = {}) {
   if (sub === 'unarchive') return handleUpdate(opts, { archived: false, includeArchived: true });
   if (sub === 'delete') return handleDelete(opts);
   if (sub === 'copy') return handleCopy(opts);
+  if (sub === 'stamp') return handleStamp(opts);
   if (sub === 'models') return handleModels(opts);
   if (sub === 'projects') return handleProjects(opts);
   throw new Error(`Unknown conversation subcommand "${sub}".`);
@@ -1532,7 +1881,8 @@ Subcommands:
   archive <query|id>  Shortcut for: update <query|id> --archive
   unarchive <q|id>    Shortcut for: update <query|id> --unarchive --include-archived
   delete <query|uuid> Find + require --confirm <token> from find/preview before deleting
-  copy <query|uuid>   Handoff-copy to another project on the same surface (--to-project, --model, --thinking, --prompt)
+  copy <query|uuid>   Handoff-copy to another project (--to-project, --model, --thinking, --prompt, --stamp-source [mode], --archive-source)
+  stamp <query|uuid>  Date-stamp a retired thread title (--mode <range|last|created>, --archive, --to <id>|--to-current, --keep-existing, --force)
   models              List live available models and thinking levels from "agy models"
   projects [query]    List/search Antigravity projects (name, folder, UUID; * marks current)
 

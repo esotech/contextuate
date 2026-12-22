@@ -1071,3 +1071,41 @@ test('non-blocking stale-cache and context-ceiling nudges save transcript_path w
     fx.cleanup();
   }
 });
+
+test('!fork Turn-1 systemMessage includes stamp --to-current housekeeping by default, honors --archive, and skips when off', () => {
+  const fx = makeFixture();
+  try {
+    writeTranscript(fx.transcript, { stepIdx: 10, createdEpoch: fx.now - 60, inp: 2000, cr: 5000 });
+    const srcId = '55556666-0000-4000-8000-000000000001';
+    evaluate(fx.payload({ conv: srcId, userInput: '!fork' }), { now: fx.now, statePath: fx.statePath });
+
+    // 1. Default config (forkStampSourceDate: "range", forkArchiveSource: false)
+    const defRes = evaluate(
+      { conversationId: '66667777-0000-4000-8000-000000000002', lastUserInput: '!fork 55556666', invocationNum: 1 },
+      { now: fx.now + 2, statePath: fx.statePath, platform: 'linux' }
+    );
+    const defMsg = defRes.injectSteps[0].systemMessage.systemMessage;
+    assert.match(defMsg, /~\/\.contextuate\/bin\/ctxu8 agy conversation stamp 55556666-0000-4000-8000-000000000001 --mode range --to-current`/);
+    assert.match(defMsg, /very first tool call/i);
+
+    // 2. forkStampSourceDate: "last" + forkArchiveSource: true + win32 shim path
+    fx.writeConfig({ forkStampSourceDate: 'last', forkArchiveSource: true });
+    const winRes = evaluate(
+      { conversationId: '66667777-0000-4000-8000-000000000003', lastUserInput: '!fork 55556666', invocationNum: 1 },
+      { now: fx.now + 3, statePath: fx.statePath, platform: 'win32' }
+    );
+    const winMsg = winRes.injectSteps[0].systemMessage.systemMessage;
+    assert.ok(winMsg.includes('%USERPROFILE%\\.contextuate\\bin\\ctxu8.cmd agy conversation stamp 55556666-0000-4000-8000-000000000001 --mode last --to-current --archive'));
+
+    // 3. forkStampSourceDate: "off" omits housekeeping instruction completely
+    fx.writeConfig({ forkStampSourceDate: 'off', forkArchiveSource: true });
+    const offRes = evaluate(
+      { conversationId: '66667777-0000-4000-8000-000000000004', lastUserInput: '!fork 55556666', invocationNum: 1 },
+      { now: fx.now + 4, statePath: fx.statePath, platform: 'linux' }
+    );
+    const offMsg = offRes.injectSteps[0].systemMessage.systemMessage;
+    assert.doesNotMatch(offMsg, /agy conversation stamp/);
+  } finally {
+    fx.cleanup();
+  }
+});

@@ -14,23 +14,13 @@ import {
   resolveProjectSpec,
   resolveServiceConfig,
 } from './agy-conversation.mjs';
+import { formatPhaseTitle, formatStampedTitle, normalizeStampMode } from './conversation-titles.mjs';
 import { getForkestratorConfig, getForkestratorDir } from './runtime-config.mjs';
+
+export { formatPhaseTitle };
 
 const MANIFEST_VERSION = 1;
 const VALID_SUBACTIONS = new Set(['init', 'next', 'spawn', 'status', 'list', 'search', 'close', 'prune']);
-const PHASE_PREFIX_RE = /^\[?\s*(?:phase|p)\s*\d+(?:\s*\/\s*\d+)?\s*(?:\]|[:—–-])\s*/i;
-
-export function formatPhaseTitle({ phase, totalPhases, title, subtitle = '' }) {
-  const phaseNum = Math.max(0, Math.trunc(Number(phase) || 0));
-  const total = Math.trunc(Number(totalPhases) || 0);
-  const prefix = total > 0 ? `[P${phaseNum}/${total}]` : `[P${phaseNum}]`;
-  const cleanTitle = String(title || '').trim();
-  const cleanSub = String(subtitle || '').trim();
-  const body = cleanSub ? `${cleanTitle} (${cleanSub})` : cleanTitle;
-  if (!body) return prefix;
-  if (PHASE_PREFIX_RE.test(body)) return body;
-  return `${prefix} ${body}`;
-}
 
 function isoNow(now = null) {
   if (now instanceof Date) return now.toISOString();
@@ -946,17 +936,52 @@ async function handleClose(opts) {
   writeJsonAtomic(paths.manifestPath, manifest);
 
   const shouldArchive = opts.archive === true || (opts.archive !== false && forkCfg.autoArchiveOnClose);
+  const stampMode =
+    opts.stamp === false
+      ? ''
+      : typeof opts.stamp === 'string' && opts.stamp
+        ? normalizeStampMode(opts.stamp, 'range', { strict: true })
+        : opts.stamp === true || forkCfg.stampTitlesOnClose
+          ? 'range'
+          : '';
+  const shouldStamp = Boolean(stampMode && stampMode !== 'off');
   const archived = [];
-  if (shouldArchive && hasLiveService(opts) && !opts.noService) {
+  const stamped = [];
+  if ((shouldArchive || shouldStamp) && hasLiveService(opts) && !opts.noService) {
     for (const p of manifest.phases || []) {
       if (!p.sessionId) continue;
       try {
-        await callConversationService(
-          'UpdateConversation',
-          { conversationId: p.sessionId, annotations: { archived: true } },
-          opts,
-        );
-        archived.push(p.sessionId);
+        const annotations = {};
+        let conv = null;
+        if (shouldStamp || shouldArchive) {
+          try {
+            conv = await callConversationService('GetConversation', { conversationId: p.sessionId }, opts);
+          } catch {}
+        }
+        if (shouldStamp) {
+          const base = String(conv?.annotations?.title || conv?.state?.summary || p.title || manifest.title || '').trim();
+          const stampedTitle = formatStampedTitle(base, {
+            createTime: conv?.metadata?.createTime || p.startedAt || manifest.createdAt,
+            updateTime: conv?.state?.updateTime || p.completedAt || now,
+            mode: stampMode,
+            now,
+          });
+          if (stampedTitle) {
+            annotations.title = stampedTitle;
+          }
+        }
+        if (shouldArchive && (!conv?.annotations?.pinned || opts.force)) {
+          annotations.archived = true;
+        }
+        if (Object.keys(annotations).length > 0) {
+          await callConversationService(
+            'UpdateConversation',
+            { conversationId: p.sessionId, annotations },
+            opts,
+          );
+          if (annotations.archived) archived.push(p.sessionId);
+          if (annotations.title) stamped.push({ sessionId: p.sessionId, title: annotations.title });
+        }
       } catch {}
     }
   }
@@ -966,11 +991,14 @@ async function handleClose(opts) {
     `Status:    completed (artifacts preserved at ${paths.groupDir})`,
     `Phases:    ${(manifest.phases || []).length}/${manifest.totalPhases}`,
   ];
+  if (stamped.length) {
+    lines.push(`Stamped:   ${stamped.length} AGY conversation(s) (${stampMode})`);
+  }
   if (archived.length) {
     lines.push(`Archived:  ${archived.length} AGY conversation(s)`);
   }
 
-  const result = { ok: true, groupId, archived, paths, manifest };
+  const result = { ok: true, groupId, archived, stamped, paths, manifest };
   emitOutput(opts, lines.join('\n'), result);
   return result;
 }
@@ -1130,6 +1158,7 @@ export function parseForkArgs(argv = []) {
     '--live': () => { opts.live = true; },
     '--archive': () => { opts.archive = true; },
     '--no-archive': () => { opts.archive = false; },
+    '--no-stamp': () => { opts.stamp = false; },
     '--all': () => { opts.all = true; },
     '--require-clean-git': () => { opts.requireCleanGit = true; },
     '--no-service': () => { opts.noService = true; },
@@ -1138,6 +1167,19 @@ export function parseForkArgs(argv = []) {
   const positionals = [];
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
+    if (arg === '--stamp') {
+      const next = i + 1 < rest.length ? rest[i + 1] : '';
+      if (next && ['range', 'last', 'created', 'off'].includes(next.toLowerCase())) {
+        opts.stamp = normalizeStampMode(rest[++i], 'range', { strict: true });
+      } else {
+        opts.stamp = 'range';
+      }
+      continue;
+    }
+    if (arg.startsWith('--stamp=')) {
+      opts.stamp = normalizeStampMode(arg.slice('--stamp='.length), 'range', { strict: true });
+      continue;
+    }
     if (arg in boolFlags) {
       boolFlags[arg]();
       continue;
@@ -1201,7 +1243,7 @@ Subcommands:
   status [groupId]    Show ordered phase ledger, commits, links, and artifact paths (--live)
   list                List forkestration groups (--status <active|completed|all>, --limit)
   search <query>      Search manifests and artifacts across all saved forkestration groups
-  close [groupId]     Mark group completed and preserve artifacts (--commit, --summary, --archive/--no-archive)
+  close [groupId]     Mark group completed and preserve artifacts (--commit, --summary, --stamp [mode]|--no-stamp, --archive|--no-archive)
   prune               Explicitly delete saved group folders (--group <id> | --older-than <Nd>, --all, --dry-run)
 
 Common Options:

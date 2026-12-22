@@ -12,7 +12,7 @@ Manage Antigravity sessions, threads, and conversations via the active surface's
 
 ## Precedence & Binary
 
-- **Supersedes built-in `conversations`:** Always prefer `~/.contextuate/bin/ctxu8 agy conversation` over the built-in `conversations` (`curl`) skill—it adds project-name lookup, live model/thinking resolution, parent provenance, clickable `conversation://` chips, and two-step delete safety.
+- **Supersedes built-in `conversations`:** Always prefer `~/.contextuate/bin/ctxu8 agy conversation` over built-in `conversations` (`curl`)—adds project lookup, live model resolution, provenance, `conversation://` chips, date-stamping, and two-step delete safety.
 - **Surface-safe:** Targets whichever surface owns the calling session (`~/.gemini/antigravity/` desktop vs. `~/.gemini/antigravity-cli/` CLI/web). Never shell out to `agy` from desktop.
 - **Zero-lookup binary:** Always call `~/.contextuate/bin/ctxu8` (`%USERPROFILE%\.contextuate\bin\ctxu8.cmd` on Windows) directly—never run `which`, `find`, or `bash -lc`.
 
@@ -29,7 +29,8 @@ Manage Antigravity sessions, threads, and conversations via the active surface's
 | Update annotations | `update "<query\|uuid>" [--title ...] [--pin\|--unpin] [--star\|--unstar] [--tags a,b] [--group id\|--clear-group]` |
 | Archive / unarchive | `archive "<query\|uuid>"` / `unarchive "<query\|uuid>"` |
 | Safe delete (nonce) | `delete "<query\|uuid>"` → re-run with `--confirm <token>` |
-| Handoff across projects | `copy "<query\|uuid>" --to-project <name\|path\|uuid> [--model <m>] [--thinking <lvl>] [--prompt "<p>"]` |
+| Date-stamp / carry title | `stamp "<query\|uuid>" [--mode range\|last\|created] [--archive] [--to <id>\|--to-current] [--keep-existing]` |
+| Handoff across projects | `copy "<query\|uuid>" --to-project <name\|path\|uuid> [--model <m>] [--thinking <lvl>] [--stamp-source [mode]] [--archive-source]` |
 
 ## Rules & Defaults
 

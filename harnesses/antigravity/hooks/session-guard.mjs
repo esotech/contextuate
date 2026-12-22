@@ -144,6 +144,14 @@ function resolveMode(cfgVal, fallback = 'nudge') {
   return fallback;
 }
 
+function resolveStampMode(cfgVal, fallback = 'range') {
+  const cfgStr = typeof cfgVal === 'string' ? cfgVal.trim().toLowerCase() : '';
+  if (cfgStr === 'range' || cfgStr === 'last' || cfgStr === 'created' || cfgStr === 'off') {
+    return cfgStr;
+  }
+  return fallback;
+}
+
 function isDisabled(cfg = {}) {
   return resolveBool(cfg.disabled, false);
 }
@@ -513,7 +521,15 @@ function resolveForkTarget(state, targetId) {
   return best ? { conversationId: best.conversationId, entry: best.entry } : null;
 }
 
-function buildForkResumeSystemMessage({ sourceId, entry, extraNote, orchestratorActive = false }) {
+function buildForkResumeSystemMessage({
+  sourceId,
+  entry,
+  extraNote,
+  orchestratorActive = false,
+  forkStampSourceDate = 'range',
+  forkArchiveSource = false,
+  platform = process.platform,
+}) {
   const shortId = shortConvId(sourceId);
   const blockedPrompts = Array.isArray(entry.pending_blocked_prompts) ? entry.pending_blocked_prompts : [];
   const blockedAttachments = Array.isArray(entry.pending_blocked_attachments)
@@ -552,6 +568,18 @@ function buildForkResumeSystemMessage({ sourceId, entry, extraNote, orchestrator
   }
   if (extraNote) {
     lines.push('', '### Additional User Instructions', extraNote);
+  }
+  if (forkStampSourceDate && forkStampSourceDate !== 'off') {
+    const cliBin =
+      platform === 'win32'
+        ? '%USERPROFILE%\\.contextuate\\bin\\ctxu8.cmd'
+        : '~/.contextuate/bin/ctxu8';
+    const archiveFlag = forkArchiveSource ? ' --archive' : '';
+    lines.push(
+      '',
+      '### Turn-1 Rollover Title Housekeeping (Run Immediately)',
+      `As your **very first tool call** (even in Plan Mode), run \`${cliBin} agy conversation stamp ${sourceId} --mode ${forkStampSourceDate} --to-current${archiveFlag}\` to date-stamp the retired source thread and carry its clean base title onto this thread.`
+    );
   }
   lines.push(
     '',
@@ -853,6 +881,9 @@ export function evaluate(payload, options = {}) {
       entry: resolved.entry,
       extraNote: forkCmd.extraNote,
       orchestratorActive: sourceOrchestrator,
+      forkStampSourceDate: resolveStampMode(cfg.forkStampSourceDate, 'range'),
+      forkArchiveSource: resolveBool(cfg.forkArchiveSource, false),
+      platform: options.platform || process.platform,
     });
     return {
       injectSteps: [
