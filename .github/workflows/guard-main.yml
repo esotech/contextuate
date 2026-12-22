@@ -48,3 +48,62 @@ jobs:
 
           console.log(`OK: ${headRef} matches package.json (${pkg.version}) and tag ${tag} is unused.`);
           EOF
+
+  cross-platform-verify:
+    name: Cross-platform verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Run full test suite
+        env:
+          CONTEXTUATE_BOUNDARY_DENYLIST: ${{ secrets.CONTEXTUATE_BOUNDARY_DENYLIST }}
+        run: npm test
+
+      - name: Smoke-test installed hook under stripped non-interactive PATH
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const cp = require("node:child_process");
+
+            const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ctxu8 home test-"));
+            try {
+              const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
+              cp.execFileSync(process.execPath, ["cli/contextuate.mjs", "hooks", "install", "--harness", "antigravity"], { env, stdio: "inherit" });
+
+              const hooksPath = path.join(fakeHome, ".gemini", "config", "hooks.json");
+              const hooks = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+              const cmd = hooks["session-guard"].PreInvocation[0].command;
+
+              // Strip PATH to simulate a bare non-interactive GUI/daemon environment (no nvm/Homebrew/fnm on PATH)
+              const barePath = process.platform === "win32"
+                ? path.join(process.env.SystemRoot || "C:\\Windows", "System32")
+                : "/usr/bin:/bin";
+              const bareEnv = { HOME: fakeHome, USERPROFILE: fakeHome, PATH: barePath };
+
+              const payload = JSON.stringify({
+                conversationId: "ci-matrix-smoke",
+                modelName: "gemini-4-carbon-high",
+                lastUserInput: "refactor",
+                invocationNum: 1,
+              });
+              const out = cp.execSync(cmd, { input: payload, env: bareEnv, encoding: "utf8" });
+              const res = JSON.parse(out.trim());
+              if (res.terminationBehavior !== "terminate") {
+                throw new Error("Expected terminate under stripped PATH, got: " + out);
+              }
+              console.log("OK (" + process.platform + "): stripped-PATH hook execution succeeded");
+            } finally {
+              fs.rmSync(fakeHome, { recursive: true, force: true });
+            }
+          '
