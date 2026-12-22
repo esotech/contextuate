@@ -17,10 +17,18 @@ import {
   parseAgyModelsOutput,
   parseConversationArgs,
   resolveDefaultModel,
+  resolveLocalUuidPrefix,
   resolveModelSpec,
   resolveProjectSpec,
   runConversation,
 } from '../cli/agy-conversation.mjs';
+import {
+  cleanSuccessorTitle,
+  formatDateBracket,
+  formatPhaseTitle,
+  formatStampedTitle,
+  parseTitlePrefixes,
+} from '../cli/conversation-titles.mjs';
 
 const SAMPLE_MODELS_RAW = `
 \r⠋ Fetching available models...
@@ -624,4 +632,260 @@ test('listProjects, resolveProjectSpec, and projects subcommand resolve names, f
   });
   assert.equal(copied.projectId, betaId);
   assert.equal(copied.projectName, 'Beta Tools');
+});
+
+test('conversation-titles formats same-day, multi-day, cross-year, and phase-prefixed titles idempotently', () => {
+  // Use local noon timestamps to avoid UTC-to-local calendar boundary drift across timezones
+  const localNoon = (y, m, d) => new Date(y, m - 1, d, 12, 0, 0).toISOString();
+
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 8), updateTime: localNoon(2026, 12, 8), mode: 'range' }),
+    '[2026-12-08]',
+  );
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 6), updateTime: localNoon(2026, 12, 8), mode: 'range' }),
+    '[2026-12-06..12-08]',
+  );
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 29), updateTime: localNoon(2027, 1, 3), mode: 'range' }),
+    '[2026-12-29..2027-01-03]',
+  );
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 6), updateTime: localNoon(2026, 12, 8), mode: 'last' }),
+    '[2026-12-08]',
+  );
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 6), updateTime: localNoon(2026, 12, 8), mode: 'created' }),
+    '[2026-12-06]',
+  );
+  assert.equal(
+    formatDateBracket({ createTime: localNoon(2026, 12, 6), updateTime: localNoon(2026, 12, 8), mode: 'off' }),
+    '',
+  );
+  // Graceful fallback when only one timestamp is present
+  assert.equal(formatDateBracket({ createTime: '', updateTime: localNoon(2026, 12, 8), mode: 'range' }), '[2026-12-08]');
+
+  // Idempotent re-stamping + composition with Forkestrator [PX/N]
+  const stamped1 = formatStampedTitle('[2026-12-01] [P1/4] Auth Refactor', {
+    createTime: localNoon(2026, 12, 6),
+    updateTime: localNoon(2026, 12, 8),
+    mode: 'range',
+  });
+  assert.equal(stamped1, '[2026-12-06..12-08] [P1/4] Auth Refactor');
+  assert.equal(
+    formatStampedTitle(stamped1, {
+      createTime: localNoon(2026, 12, 6),
+      updateTime: localNoon(2026, 12, 8),
+      mode: 'range',
+    }),
+    stamped1,
+  );
+
+  // Clean successor title strips interleaved date brackets and Copy of prefixes
+  assert.equal(cleanSuccessorTitle('Copy of [2026-12-06..12-08] Copy of Auth Refactor'), 'Auth Refactor');
+  assert.equal(cleanSuccessorTitle('[2026-12-08] Deploy Pipeline Fix'), 'Deploy Pipeline Fix');
+
+  // Shared phase prefix parser & formatter ignore stale leading date brackets
+  assert.deepEqual(parseTitlePrefixes('[2026-12-08] [P2/4] UI Work'), {
+    datePrefix: '[2026-12-08]',
+    phasePrefix: '[P2/4]',
+    baseTitle: 'UI Work',
+  });
+  assert.equal(
+    formatPhaseTitle({ phase: 2, totalPhases: 4, title: '[2026-12-08] [P2/4] UI Work' }),
+    '[P2/4] UI Work',
+  );
+});
+
+test('stamp subcommand stamps idempotently, preserves pinned threads on --archive, and carries title onto target', async () => {
+  const localNoon = (y, m, d) => new Date(y, m - 1, d, 12, 0, 0).toISOString();
+  const srcId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+  const pinnedId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002';
+  const targetId = 'cccccccc-cccc-4ccc-8ccc-000000000003';
+
+  const { fetchImpl, calls, store } = makeMockService([
+    {
+      id: srcId,
+      metadata: { projectId: 'proj-a', createTime: localNoon(2026, 12, 6) },
+      annotations: { title: '[2026-12-05] Copy of Auth Refactor', archived: false, pinned: false },
+      state: { summary: 'Fallback summary', updateTime: localNoon(2026, 12, 8), runState: 'RUN_STATE_IDLE' },
+    },
+    {
+      id: pinnedId,
+      metadata: { projectId: 'proj-a', createTime: localNoon(2026, 12, 29) },
+      annotations: { archived: false, pinned: true },
+      state: { summary: 'Pinned Year-End Ops', updateTime: localNoon(2027, 1, 3), runState: 'RUN_STATE_IDLE' },
+    },
+    {
+      id: targetId,
+      metadata: { projectId: 'proj-a', createTime: localNoon(2026, 12, 9) },
+      annotations: { title: 'Auto-Generated Turn 1 Title', archived: false, pinned: false },
+      state: { summary: '!fork aaaaaaaa', updateTime: localNoon(2026, 12, 9), runState: 'RUN_STATE_RUNNING' },
+    },
+  ]);
+  const env = { ...makeTestEnv(), ANTIGRAVITY_CONVERSATION_ID: targetId };
+
+  // 1. Default --to-current overwrites Antigravity auto-generated target title and stamps + archives source
+  const r1 = await runConversation({
+    ...parseConversationArgs(['stamp', srcId, '--mode', 'range', '--archive', '--to-current', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.stampedTitle, '[2026-12-06..12-08] Copy of Auth Refactor');
+  assert.equal(r1.baseTitle, 'Auth Refactor');
+  assert.equal(r1.archived, true);
+  assert.equal(r1.carriedTo.conversationId, targetId);
+  assert.equal(r1.carriedTo.title, 'Auth Refactor');
+  assert.equal(r1.carriedTo.skipped, false);
+  assert.equal(store.get(targetId).annotations.title, 'Auth Refactor');
+
+  // 2. --keep-existing skips overwriting an existing distinct target title
+  store.get(targetId).annotations.title = 'Custom Renamed Target';
+  const rKeep = await runConversation({
+    ...parseConversationArgs(['stamp', srcId, '--to', targetId, '--keep-existing', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(rKeep.carriedTo.skipped, true);
+  assert.equal(rKeep.carriedTo.reason, 'keep-existing');
+  assert.equal(store.get(targetId).annotations.title, 'Custom Renamed Target');
+
+  // 3. Pinned thread falls back to state.summary, stamps cross-year range, and skips archive without --force
+  const rPinned = await runConversation({
+    ...parseConversationArgs(['stamp', pinnedId, '--archive', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(rPinned.ok, true);
+  assert.equal(rPinned.stampedTitle, '[2026-12-29..2027-01-03] Pinned Year-End Ops');
+  assert.equal(rPinned.archived, false);
+  assert.equal(rPinned.skippedArchiveReason, 'pinned');
+  assert.equal(store.get(pinnedId).annotations.archived, false);
+
+  // 4. --force archives pinned thread when explicitly requested
+  const rForced = await runConversation({
+    ...parseConversationArgs(['stamp', pinnedId, '--archive', '--force', '--mode', 'last', '--quiet']),
+    fetchImpl,
+    env,
+  });
+  assert.equal(rForced.stampedTitle, '[2027-01-03] Pinned Year-End Ops');
+  assert.equal(rForced.archived, true);
+  assert.equal(store.get(pinnedId).annotations.archived, true);
+  assert.ok(calls.some((c) => c.method === 'UpdateConversation'));
+});
+
+test('copy --stamp-source creates clean base title, stamps after create, and degrades non-fatally on stamp error', async () => {
+  const localNoon = (y, m, d) => new Date(y, m - 1, d, 12, 0, 0).toISOString();
+  const srcId = '11111111-1111-4111-8111-111111111111';
+  const models = parseAgyModelsOutput(SAMPLE_MODELS_RAW);
+  const env = makeTestEnv();
+
+  const { fetchImpl, calls, store } = makeMockService([
+    {
+      id: srcId,
+      metadata: { projectId: 'proj-a', createTime: localNoon(2026, 12, 6), tags: [] },
+      annotations: { title: '[2026-12-01] Copy of Billing Migration', archived: false, pinned: false },
+      state: { summary: 'Billing migration work', updateTime: localNoon(2026, 12, 8), runState: 'RUN_STATE_IDLE' },
+    },
+  ]);
+
+  const res = await runConversation({
+    ...parseConversationArgs(['copy', srcId, '--to-project', 'proj-b', '--stamp-source', '--archive-source', '--quiet']),
+    fetchImpl,
+    env,
+    models,
+  });
+  assert.equal(res.ok, true);
+  const createIdx = calls.findIndex((c) => c.method === 'CreateConversation');
+  const updateIdx = calls.findIndex((c) => c.method === 'UpdateConversation');
+  assert.ok(createIdx >= 0 && updateIdx > createIdx, 'source stamp must run AFTER CreateConversation succeeds');
+  assert.equal(calls[createIdx].body.title, 'Billing Migration');
+  assert.equal(res.sourceStamp.stampedTitle, '[2026-12-06..12-08] Copy of Billing Migration');
+  assert.equal(res.sourceStamp.archived, true);
+  assert.equal(store.get(srcId).annotations.archived, true);
+
+  // Degrade non-fatally when UpdateConversation fails after CreateConversation succeeds
+  const failingUpdateFetch = async (url, init) => {
+    if (String(url).endsWith('/UpdateConversation')) {
+      return { ok: false, status: 500, text: async () => JSON.stringify({ error: 'transient update error' }) };
+    }
+    return fetchImpl(url, init);
+  };
+  const degraded = await runConversation({
+    ...parseConversationArgs(['copy', srcId, '--stamp-source', 'last', '--quiet']),
+    fetchImpl: failingUpdateFetch,
+    env,
+    models,
+  });
+  assert.equal(degraded.ok, true);
+  assert.ok(degraded.conversationId);
+  assert.match(degraded.sourceStampWarning, /transient update error/);
+});
+
+test('local UUID-prefix fast-path skips ListConversations on unique match, detects ambiguity, and retries ListConversations timeout at pageSize 20', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-prefix-fastpath-'));
+  try {
+    const brainDir = path.join(tmp, 'brain');
+    const statePath = path.join(tmp, '.session-guard-state.json');
+    const uniqueId = 'a1b2c3d4-1111-4111-8111-000000000001';
+    const dupA = 'deadbeef-1111-4111-8111-000000000001';
+    const dupB = 'deadbeef-2222-4222-8222-000000000002';
+
+    fs.mkdirSync(path.join(brainDir, uniqueId), { recursive: true });
+    fs.mkdirSync(path.join(brainDir, dupA), { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify({ [dupB]: { updated_at: 1 } }), 'utf8');
+
+    assert.equal(resolveLocalUuidPrefix('a1b2c3d4', { brainDirs: [brainDir], statePath }).uniqueId, uniqueId);
+    const ambig = resolveLocalUuidPrefix('deadbeef', { brainDirs: [brainDir], statePath });
+    assert.equal(ambig.uniqueId, null);
+    assert.equal(ambig.candidates.length, 2);
+
+    const { fetchImpl, calls } = makeMockService([
+      {
+        id: uniqueId,
+        metadata: { projectId: 'proj-a', createTime: '2026-12-08T10:00:00Z' },
+        annotations: { title: 'Fast-Path Thread', archived: false },
+        state: { summary: 'Fast-path summary', updateTime: '2026-12-08T11:00:00Z', runState: 'RUN_STATE_IDLE' },
+      },
+    ]);
+
+    const got = await runConversation({
+      ...parseConversationArgs(['get', 'a1b2c3d4', '--quiet']),
+      fetchImpl,
+      env: makeTestEnv(),
+      brainDirs: [brainDir],
+      statePath,
+    });
+    assert.equal(got.ok, true);
+    assert.equal(got.conversationId, uniqueId);
+    assert.equal(calls.some((c) => c.method === 'ListConversations'), false);
+    assert.equal(calls.filter((c) => c.method === 'GetConversation').length, 1);
+
+    // Timeout on pageSize: 100 retries automatically with pageSize: 20
+    const seenPageSizes = [];
+    const retryFetch = async (url, init) => {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (String(url).endsWith('/ListConversations')) {
+        seenPageSizes.push(body.pageSize);
+        if (body.pageSize > 20) {
+          const err = new Error('The operation was aborted due to timeout');
+          err.name = 'TimeoutError';
+          throw err;
+        }
+      }
+      return fetchImpl(url, init);
+    };
+    const foundViaRetry = await runConversation({
+      ...parseConversationArgs(['find', 'Fast-Path', '--quiet']),
+      fetchImpl: retryFetch,
+      env: makeTestEnv(),
+      brainDirs: [brainDir],
+      statePath,
+    });
+    assert.equal(foundViaRetry.ok, true);
+    assert.deepEqual(seenPageSizes, [100, 20]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

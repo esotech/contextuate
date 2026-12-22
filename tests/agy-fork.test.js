@@ -784,4 +784,57 @@ test('formatPhaseTitle prefixes phase cleanly and avoids double-prefixing', () =
     formatPhaseTitle({ phase: 1, totalPhases: 4, title: 'Phase 1: Custom' }),
     'Phase 1: Custom',
   );
+  assert.equal(
+    formatPhaseTitle({ phase: 1, totalPhases: 4, title: '[2026-12-21] [P1/4] Already Stamped' }),
+    '[P1/4] Already Stamped',
+  );
+});
+
+test('fork close --stamp date-stamps completed phase titles while preserving [PX/N] prefixes', async () => {
+  const tmp = makeTempDir('ctxu8-fork-close-stamp-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000099';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const day1 = new Date(2026, 11, 20, 12, 0, 0).toISOString();
+  const day2 = new Date(2026, 11, 21, 12, 0, 0).toISOString();
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    fetchImpl,
+    env: { ANTIGRAVITY_PROJECT_ID: 'proj-1', ANTIGRAVITY_CONVERSATION_ID: originId },
+    quiet: true,
+    execImpl: () => '',
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Rollout Alpha', '--phases', '2', '--group', 'stamp-close-1']),
+    ...common,
+    now: new Date(day1),
+  });
+  await runFork({
+    ...parseForkArgs(['next', 'stamp-close-1', '--subtitle', 'Core API']),
+    ...common,
+    now: new Date(day1),
+  });
+
+  const closed = await runFork({
+    ...parseForkArgs(['close', 'stamp-close-1', '--stamp', 'range']),
+    ...common,
+    now: new Date(day2),
+  });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.stamped.length, 2);
+  assert.equal(closed.stamped[0].title, '[2026-12-20] [P0/2] Rollout Alpha');
+  assert.equal(closed.stamped[1].title, '[2026-12-20..12-21] [P1/2] Rollout Alpha (Core API)');
+  const updateCalls = calls.filter((c) => c.method === 'UpdateConversation');
+  assert.ok(updateCalls.some((c) => c.body?.annotations?.title === closed.stamped[1].title));
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

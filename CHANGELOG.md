@@ -2,6 +2,16 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.4.0] - 2026-12-22
+
+### Added
+- **Conversation title date-stamping & rollover title carry-over (`cli/conversation-titles.mjs`, `cli/agy-conversation.mjs`, `harnesses/antigravity/hooks/session-guard.mjs`, `cli/agy-fork.mjs`, PR `#62`, closes `#35`):**
+  - Added standalone `ctxu8 agy conversation stamp <query|uuid>` (`--mode range|last|created`, `--archive` preserving pinned threads unless `--force`, `--to <id>` / `--to-current` carrying the clean `<Base Title>` onto the rollover thread with `--keep-existing` opt-in).
+  - Added `ctxu8 agy conversation copy --stamp-source [range|last|created]` and `--archive-source` (gives successors the clean stripped `<Base Title>`, stamps source only after creation succeeds, and degrades non-fatally on update failure).
+  - Added structured `~/.contextuate/config.json` settings (`hooks.sessionGuard.settings.forkStampSourceDate`, `forkArchiveSource`, and `forkestrator.stampTitlesOnClose`) and Turn-1 `!fork` housekeeping instruction in `session-guard.mjs`.
+  - Added `ctxu8 agy fork close --stamp [mode]` sharing one title-prefix formatter (`cli/conversation-titles.mjs`) with Forkestrator's `[PX/N]` phase prefixes.
+- **Fast local UUID-prefix lookup & `ListConversations` resilience (`cli/agy-conversation.mjs`, PR `#62`):** Added a `< 5ms` local UUID-prefix fast-path scanning Antigravity `brain/` directories and `.session-guard-state.json` before calling `GetConversation` directly, plus automatic `pageSize: 20` retry on `ListConversations` timeout and a 30s default RPC timeout.
+
 ## [3.3.3] - 2026-12-22
 
 ### Security
