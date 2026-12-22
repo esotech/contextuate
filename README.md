@@ -3,12 +3,12 @@
 **Deterministic lifecycle hooks, context budget checks, prompt-cache optimization, and modular per-harness adapters for AI coding assistants.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js >= 26](https://img.shields.io/badge/Node.js-%3E%3D26-brightgreen.svg)](package.json)
+[![Node.js >= 26.15.1](https://img.shields.io/badge/Node.js-%3E%3D26.15.1-brightgreen.svg)](package.json)
 [![Website](https://img.shields.io/badge/docs-contextuate.md-1477c2.svg)](https://contextuate.md)
 
 Contextuate v3 shifts from static v2 repo scaffolding (`docs/ai/.contextuate/`, generic personas, and heavy monitor daemons) to **deterministic runtime guards, `< 1s` CLI checks, and modular per-harness packs** with zero runtime npm dependencies.
 
-> **Looking for v2 (`@esotech/contextuate@2.1.2`)?** Archived on branch [`legacy/v2`](https://github.com/esotech/contextuate/tree/legacy/v2) and tag `v2.1.2`.
+> **Looking for v2 (`@esotech/contextuate@2.1.2`)?** Archived on git tag [`v2.1.2`](https://github.com/esotech/contextuate/tree/v2.1.2).
 
 ---
 
@@ -25,7 +25,7 @@ Measurements across 18,000+ multi-harness agent turns (Antigravity 2.0, Claude C
 
 ## 3-Minute Quickstart
 
-Requires **Node.js >= 26 LTS** (zero runtime dependencies, no Python required). Installing `@esotech/contextuate` provides both `contextuate` and the short CLI alias **`ctxu8`**.
+Requires **Node.js >= 26.15.1** (zero runtime dependencies, no Python required). Installing `@esotech/contextuate` provides both `contextuate` and the short CLI alias **`ctxu8`**.
 
 ```bash
 # Install globally

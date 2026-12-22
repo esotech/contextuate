@@ -2,6 +2,20 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.3.3] - 2026-12-22
+
+### Security
+- **Node.js engine floor (`package.json`, PR `#53`):** Raised minimum `engines.node` from `>=26.0.0` to `>=26.15.1` to exclude Node.js 26.0.0–26.15.0 runtimes affected by CVE-2026-143945.
+- **Strict config file permissions (`cli/runtime-config.mjs`, PR `#58`):** Enforced `0700` directory and `0600` file permissions in `writeConfigAtomic()` for `~/.contextuate/config.json` on POSIX platforms.
+
+### Fixed
+- **Forkestrator dry-run safety, final `commitSha` on close, and `forkestrator.enabled` enforcement (`cli/agy-fork.mjs`, `harnesses/antigravity/hooks/session-guard.mjs`, PR `#52`, closes `#51`):** Validated inputs/project/model and short-circuited `--dry-run` before Barrier Step 1 disk mutations, updated `fork close` to record the final phase ending `commitSha` (and honor `--commit`), enforced `forkestrator.enabled` (with `--force` escape hatch), derived `forkestrator/` from `configPath` when omitted, and rejected `.` / `..` group ID traversal.
+
+### Changed
+- **Unified runtime config for session-guard (`harnesses/antigravity/hooks/session-guard.mjs`, PR `#58`):** Removed legacy `SESSION_GUARD_*` environment-variable fallbacks in favor of `~/.contextuate/config.json` (`CONTEXTUATE_CONFIG_PATH` override preserved).
+- **Documentation site & CLI reference (`docs/cli.html`, `docs/index.html`, `docs/styles.css`, `README.md`, PR `#59`, closes `#13`):** Added dedicated `docs/cli.html` covering all 7 commands (`index-repo`, `link-agents`, `debt-sweep`, `check-budgets`, `hooks`, `config`, `agy`) and bundled Antigravity skills, refreshed `#capabilities` on `contextuate.md`, and updated archived v2.1.2 links from the removed `legacy/v2` branch to git tag `v2.1.2`.
+- **Release CI verification (`.github/workflows/guard-main.yml`, PR `#58`):** Added a 3-OS matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`) with a stripped-`PATH` hook smoke test on `main` release PRs.
+
 ## [3.3.2] - 2026-12-21
 
 ### Changed
@@ -114,7 +128,7 @@ All notable changes to `@esotech/contextuate` are documented here.
 
 Clean-slate v3.0.0 rewrite shifting Contextuate from static v2 repo scaffolding to deterministic lifecycle hooks, automated context-budget checks, prompt-cache optimization, and modular per-harness adapters.
 
-> v2.1.2 is preserved on branch `legacy/v2` and tag `v2.1.2`.
+> v2.1.2 is preserved on git tag [`v2.1.2`](https://github.com/esotech/contextuate/tree/v2.1.2).
 
 ### Added
 - **Harness-Neutral Standards (`standard/`):** `CORE.md`, `DOCS-LAYOUT.md`, `PROMPT-CACHING.md`, and `MULTI-ROOT.md`.

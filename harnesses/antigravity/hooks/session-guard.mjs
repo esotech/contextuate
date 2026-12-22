@@ -80,13 +80,11 @@ function hasOrchestratorInvocation(text) {
 }
 
 function defaultStatePath() {
-  const override = (process.env.SESSION_GUARD_STATE_PATH || '').trim();
-  if (override) return override;
   return path.join(os.homedir(), '.gemini', 'config', 'scripts', '.session-guard-state.json');
 }
 
 function defaultConfigPath() {
-  const override = (process.env.SESSION_GUARD_CONFIG_PATH || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+  const override = (process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
   if (override) return override;
   const rootCfg = path.join(os.homedir(), '.contextuate', 'config.json');
   if (fs.existsSync(rootCfg)) return rootCfg;
@@ -97,6 +95,11 @@ function loadConfig(configPath) {
   try {
     const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const forkBlock =
+        data.forkestrator && typeof data.forkestrator === 'object' && !Array.isArray(data.forkestrator)
+          ? data.forkestrator
+          : null;
+      const forkestratorEnabled = forkBlock ? forkBlock.enabled !== false : true;
       const hookBlock =
         data.hooks &&
         typeof data.hooks === 'object' &&
@@ -114,39 +117,27 @@ function loadConfig(configPath) {
           disabled: hookBlock.enabled === false,
           preInvocationEnabled: stages.PreInvocation !== false,
           preToolUseEnabled: stages.PreToolUse !== false,
+          forkestratorEnabled,
         };
       }
       if (data.sessionGuard && typeof data.sessionGuard === 'object' && !Array.isArray(data.sessionGuard)) {
-        return data.sessionGuard;
+        return { ...data.sessionGuard, forkestratorEnabled };
       }
-      return data;
+      return { ...data, forkestratorEnabled };
     }
   } catch {}
   return {};
 }
 
-function resolveInt(envName, cfgVal, fallback) {
-  const raw = (process.env[envName] || '').trim();
-  if (raw && /^-?\d+$/.test(raw)) {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isSafeInteger(parsed)) return parsed;
-  }
-  if (typeof cfgVal === 'number' && Number.isSafeInteger(cfgVal)) return cfgVal;
-  return fallback;
+function resolveInt(cfgVal, fallback) {
+  return typeof cfgVal === 'number' && Number.isSafeInteger(cfgVal) ? cfgVal : fallback;
 }
 
-function resolveBool(envName, cfgVal, fallback) {
-  const raw = (process.env[envName] || '').trim().toLowerCase();
-  if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
-  if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
-  if (typeof cfgVal === 'boolean') return cfgVal;
-  return fallback;
+function resolveBool(cfgVal, fallback) {
+  return typeof cfgVal === 'boolean' ? cfgVal : fallback;
 }
 
-function resolveMode(envName, cfgVal, fallback = 'nudge') {
-  const raw = (process.env[envName] || '').trim().toLowerCase();
-  if (raw === 'block' || raw === 'hard-stop' || raw === 'stop') return 'block';
-  if (raw === 'nudge' || raw === 'banner' || raw === 'warn') return 'nudge';
+function resolveMode(cfgVal, fallback = 'nudge') {
   const cfgStr = typeof cfgVal === 'string' ? cfgVal.trim().toLowerCase() : '';
   if (cfgStr === 'block' || cfgStr === 'hard-stop' || cfgStr === 'stop') return 'block';
   if (cfgStr === 'nudge' || cfgStr === 'banner' || cfgStr === 'warn') return 'nudge';
@@ -154,19 +145,19 @@ function resolveMode(envName, cfgVal, fallback = 'nudge') {
 }
 
 function isDisabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_DISABLED', cfg.disabled, false);
+  return resolveBool(cfg.disabled, false);
 }
 
 function isModelGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_MODEL_GUARD', cfg.modelGuard, true);
+  return resolveBool(cfg.modelGuard, true);
 }
 
 function isFanoutGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_FANOUT_GUARD', cfg.fanoutGuard, true);
+  return resolveBool(cfg.fanoutGuard, true);
 }
 
 function isTamperGuardEnabled(cfg = {}) {
-  return resolveBool('SESSION_GUARD_TAMPER_GUARD', cfg.tamperGuard, true);
+  return resolveBool(cfg.tamperGuard, true);
 }
 
 function matchesPrefix(userInput, prefixes) {
@@ -672,17 +663,24 @@ function evaluatePreToolUse(payload, cfg = {}) {
 
 export function syncForkestratorPhaseRunning(convId, userInput, nowTs, options = {}) {
   try {
+    if (options.enabled === false) return null;
     const id = String(convId || '').trim();
     if (!id || id === 'ephemeral') return null;
-    const baseDir =
-      (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim() ||
-      path.join(os.homedir(), '.contextuate', 'forkestrator');
+    const explicitDir = (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim();
+    const explicitCfg = (options.configPath || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+    const baseDir = explicitDir
+      ? path.resolve(explicitDir)
+      : explicitCfg
+        ? path.join(path.dirname(path.resolve(explicitCfg)), 'forkestrator')
+        : path.join(os.homedir(), '.contextuate', 'forkestrator');
     if (!fs.existsSync(baseDir)) return null;
 
     const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
     const candidateDirs = [];
     if (headerMatch) {
-      candidateDirs.push(headerMatch[1]);
+      const candidate = headerMatch[1];
+      if (candidate === '.' || candidate === '..') return null;
+      candidateDirs.push(candidate);
     } else if (!options.hasTranscriptFile) {
       for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
         if (entry.isDirectory()) candidateDirs.push(entry.name);
@@ -782,10 +780,12 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
-  if (payload.conversationId) {
+  if (payload.conversationId && cfg.forkestratorEnabled !== false) {
     syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
+      configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
       forkestratorDir: options.forkestratorDir,
       hasTranscriptFile,
+      enabled: cfg.forkestratorEnabled !== false,
     });
   }
 
@@ -1033,45 +1033,17 @@ export function evaluate(payload, options = {}) {
   const idleMin = idleSec / 60;
   const ctx = last.context_tokens;
 
-  const staleCacheMode = resolveMode('SESSION_GUARD_STALE_CACHE_MODE', cfg.staleCacheMode, 'nudge');
-  const contextCeilingMode = resolveMode(
-    'SESSION_GUARD_CONTEXT_CEILING_MODE',
-    cfg.contextCeilingMode,
-    'nudge'
-  );
-  const staleMin1 = resolveInt(
-    'SESSION_GUARD_STALE_MIN_1',
-    cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1,
-    60
-  );
-  const staleTok1 = resolveInt(
-    'SESSION_GUARD_STALE_TOKENS_1',
-    cfg.staleCacheLargeThreadMinTokens ?? cfg.staleTokens1,
-    150_000
-  );
-  const staleMin2 = resolveInt(
-    'SESSION_GUARD_STALE_MIN_2',
-    cfg.staleCacheMediumThreadIdleMinutes ?? cfg.staleMin2,
-    120
-  );
-  const staleTok2 = resolveInt(
-    'SESSION_GUARD_STALE_TOKENS_2',
-    cfg.staleCacheMediumThreadMinTokens ?? cfg.staleTokens2,
-    80_000
-  );
-  const nudgeTok = resolveInt(
-    'SESSION_GUARD_NUDGE_TOKENS',
-    cfg.contextNudgeTokens ?? cfg.nudgeTokens,
-    180_000
-  );
-  const ceilingTok = resolveInt(
-    'SESSION_GUARD_CEILING_TOKENS',
-    cfg.contextCeilingTokens ?? cfg.ceilingTokens,
-    250_000
-  );
+  const staleCacheMode = resolveMode(cfg.staleCacheMode, 'nudge');
+  const contextCeilingMode = resolveMode(cfg.contextCeilingMode, 'nudge');
+  const staleMin1 = resolveInt(cfg.staleCacheLargeThreadIdleMinutes ?? cfg.staleMin1, 60);
+  const staleTok1 = resolveInt(cfg.staleCacheLargeThreadMinTokens ?? cfg.staleTokens1, 150_000);
+  const staleMin2 = resolveInt(cfg.staleCacheMediumThreadIdleMinutes ?? cfg.staleMin2, 120);
+  const staleTok2 = resolveInt(cfg.staleCacheMediumThreadMinTokens ?? cfg.staleTokens2, 80_000);
+  const nudgeTok = resolveInt(cfg.contextNudgeTokens ?? cfg.nudgeTokens, 180_000);
+  const ceilingTok = resolveInt(cfg.contextCeilingTokens ?? cfg.ceilingTokens, 250_000);
   const ceilingStep = Math.max(
     10_000,
-    resolveInt('SESSION_GUARD_CEILING_STEP', cfg.contextCeilingStepTokens ?? cfg.ceilingStep, 100_000)
+    resolveInt(cfg.contextCeilingStepTokens ?? cfg.ceilingStep, 100_000)
   );
 
   const state = loadState(statePath);

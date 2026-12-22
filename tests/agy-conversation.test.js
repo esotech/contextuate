@@ -370,8 +370,9 @@ test('copy creates a handoff conversation in target project via ConversationServ
   const createCalls = calls.filter((c) => c.method === 'CreateConversation');
   const customText = createCalls[1].body.prompt[0].text;
   assert.equal(createCalls[1].body.model, 'gemini-4-neon-medium');
+  const expectedCopyArtifactDir = path.join('/tmp/agy-data', 'brain', '11111111-1111-4111-8111-111111111111');
   assert.match(customText, /id: 11111111-1111-4111-8111-111111111111/);
-  assert.match(customText, /artifacts: \/tmp\/agy-data\/brain\/11111111-1111-4111-8111-111111111111/);
+  assert.ok(customText.includes(`artifacts: ${expectedCopyArtifactDir}`));
   assert.match(customText, /Pick up step 3/);
 });
 
@@ -427,13 +428,14 @@ test('create, copy, get, and find return clickable conversation:// markdown link
   assert.equal(created.source.conversationId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   assert.equal(created.source.projectId, 'proj-default');
   assert.equal(created.source.url, 'conversation://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-  assert.equal(created.source.artifactDir, '/tmp/agy-data/brain/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  const expectedSourceArtifactDir = path.join('/tmp/agy-data', 'brain', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  assert.equal(created.source.artifactDir, expectedSourceArtifactDir);
 
   const promptSent = calls[0].body.prompt[0].text;
   assert.match(promptSent, /^\[Spawned from conversation aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
   assert.match(promptSent, /project: proj-default/);
   assert.match(promptSent, /link: conversation:\/\/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
-  assert.match(promptSent, /artifacts: \/tmp\/agy-data\/brain\/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/);
+  assert.ok(promptSent.includes(`artifacts: ${expectedSourceArtifactDir}`));
   assert.match(promptSent, /Audit mobile header$/);
 
   // 2. create with --no-provenance omits provenance header
