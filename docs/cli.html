@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CLI Reference — Contextuate v3</title>
+    <meta name="description"
+        content="Complete CLI reference for @esotech/contextuate (contextuate / ctxu8): index-repo, link-agents, debt-sweep, check-budgets, hooks, config, and agy (daemon, conversation, fork).">
+
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://contextuate.md/cli.html">
+    <meta property="og:title" content="CLI Reference — Contextuate v3">
+    <meta property="og:description"
+        content="Problem, how it works, and key flags for all 7 Contextuate v3 CLI commands and the ctxu8 short alias.">
+    <meta property="og:image" content="https://contextuate.md/assets/logo.png">
+
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:url" content="https://contextuate.md/cli.html">
+    <meta name="twitter:title" content="CLI Reference — Contextuate v3">
+    <meta name="twitter:description"
+        content="Zero-dependency Node.js >= 26.15.1 CLI reference for contextuate / ctxu8.">
+    <meta name="twitter:image" content="https://contextuate.md/assets/logo.png">
+
+    <link rel="stylesheet" href="styles.css">
+    <link rel="icon" type="image/png" href="assets/logo.png">
+</head>
+
+<body>
+
+    <nav class="topbar">
+        <div class="container topbar-inner">
+            <a href="index.html" class="brand">
+                <img src="assets/logo.png" alt="Contextuate">
+                <span>Contextuate</span>
+            </a>
+            <div class="nav-links">
+                <a href="index.html#how-it-works">How It Works</a>
+                <a href="index.html#capabilities">Capabilities</a>
+                <a href="cli.html" class="active nav-keep">CLI Reference</a>
+                <a href="index.html#cache">Cache Curve</a>
+                <a href="index.html#harnesses">Harnesses</a>
+                <a href="index.html#budgets">Budgets</a>
+                <a href="https://github.com/esotech/contextuate" class="nav-cta" target="_blank" rel="noopener">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <header class="cli-hero">
+        <div class="container">
+            <div class="pill">
+                <span class="pill-dot"></span>
+                <span id="version-tag">v3.3.2</span>
+                <span>· Node.js &ge; 26.15.1 · Zero Runtime Deps</span>
+            </div>
+            <h1>Contextuate CLI Reference</h1>
+            <p class="hero-sub">
+                Installing <code>@esotech/contextuate</code> registers both <code>contextuate</code> and the short
+                alias <code>ctxu8</code> (plus self-healing zero-lookup shims in <code>~/.contextuate/bin/</code> for
+                non-login agent shells). Every command accepts <code>--no-update-check</code>, <code>-v</code>/<code>--version</code>,
+                and <code>-h</code>/<code>--help</code>.
+            </p>
+
+            <div class="cli-jump-nav" aria-label="Jump to command">
+                <a href="#index-repo" class="cli-jump-pill">index-repo</a>
+                <a href="#link-agents" class="cli-jump-pill">link-agents</a>
+                <a href="#debt-sweep" class="cli-jump-pill">debt-sweep</a>
+                <a href="#check-budgets" class="cli-jump-pill">check-budgets</a>
+                <a href="#hooks" class="cli-jump-pill">hooks</a>
+                <a href="#config" class="cli-jump-pill">config</a>
+                <a href="#agy" class="cli-jump-pill">agy</a>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <!-- 1. index-repo -->
+        <section id="index-repo" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate index-repo</h2>
+                            <span class="card-badge" style="margin-bottom:0;">&lt; 1s · &le; 8 KB</span>
+                        </div>
+                        <p class="cmd-tagline">Generate a deterministic, strictly bounded <code>.cache/codebase_index.md</code> map with worktree-aware git hooks.</p>
+                    </div>
+                    <a href="#index-repo" class="cmd-anchor">#index-repo</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Agents routinely burn thousands of tokens and 5–10 tool turns running <code>ls</code>,
+                        <code>find</code>, and <code>grep</code> just to orient themselves — or skip looking altogether
+                        and reinvent existing helpers, types, and entrypoints.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li>Scans tracked and untracked non-ignored source files (<code>git ls-files --cached --others --exclude-standard</code>) in <code>&lt; 1s</code> with zero external dependencies across JS/TS/JSX, PHP, Go, Rust, Python, Swift, and Shell.</li>
+                            <li>Writes <code>.cache/codebase_index.md</code> with progressive section-cap compaction so it stays strictly <code>&le; 8 KB</code>.</li>
+                            <li>Produces 4 high-signal sections: <strong>Directory Map</strong>, <strong>Key Entrypoints &amp; Contracts</strong>, <strong>Shared Helpers &amp; Exported Functions</strong>, and a <strong>Duplicate Symbol Radar</strong> (functions and types declared in <code>&gt; 1</code> file with <code>file:line</code> pointers).</li>
+                            <li>Keeps <code>.cache/</code> gitignored so parallel branches and worktrees never hit merge conflicts.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Flags</div>
+                        <ul class="flag-list">
+                            <li><code>--ensure-ignore</code> — Adds <code>!.cache/</code> to <code>.ignore</code> so ripgrep and agent search tools can read the local index while git ignores it.</li>
+                            <li><code>--install-hook</code> — Wires silent auto-refresh into worktree-aware git <code>post-checkout</code> and <code>post-merge</code> hooks (with pinned Node <code>execPath</code> fallback for minimal non-login <code>PATH</code>s).</li>
+                            <li><code>--quiet</code> — Suppresses stdout output (used automatically inside git hooks).</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code>contextuate index-repo --ensure-ignore --install-hook
+ctxu8 index-repo . --quiet</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 2. link-agents -->
+        <section id="link-agents" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate link-agents</h2>
+                            <span class="card-badge" style="margin-bottom:0;">Single .agents/ Canon</span>
+                        </div>
+                        <p class="cmd-tagline">Project canonical <code>.agents/{skills,agents}</code> into Claude, Codex, Grok, and Antigravity without drift.</p>
+                    </div>
+                    <a href="#link-agents" class="cmd-anchor">#link-agents</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Every AI coding harness expects skills and subagents in a different folder and format, and
+                        declaring Claude-specific <code>tools: [Read, Grep, Bash]</code> frontmatter in shared
+                        <code>.agents/agents/*.md</code> definitions breaks Antigravity's subagent tool registry.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li>Treats <code>.agents/skills/&lt;id&gt;/SKILL.md</code> and <code>.agents/agents/&lt;id&gt;.md</code> as the single source of truth.</li>
+                            <li>Hard-fails if any subagent declares a forbidden <code>tools:</code> array (enforcing <code>disallowedTools: [Edit, Write]</code> instead).</li>
+                            <li>Projects links/wrappers into <code>.claude/</code>, <code>.grok/</code>, and <code>.codex/agents/*.toml</code> (mapping read-only agents to <code>sandbox_mode = "read-only"</code> and merging into a managed <code># BEGIN/END</code> block in <code>.codex/config.toml</code> so custom tables stay intact).</li>
+                            <li>Prunes orphaned generated definitions automatically and uses Win32 junctions/marked copies on Windows to avoid <code>EPERM</code>.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Flags</div>
+                        <ul class="flag-list">
+                            <li><code>--check</code> — Read-only CI drift gate; exits non-zero if projected links or generated configs are missing or stale.</li>
+                            <li><code>--harness &lt;list&gt;</code> — Comma-separated subset: <code>claude</code>, <code>codex</code>, <code>grok</code>, <code>antigravity</code>.</li>
+                            <li><code>--claude-shim</code> — Generates or verifies a 1-line <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) bridge for Claude Code Projects with zero double-loading.</li>
+                            <li><code>--agy-json</code> — Emits optional Antigravity 2.0 <code>.antigravity/agents/&lt;id&gt;.json</code> manifests with canonical <code>toolNames</code>.</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code>contextuate link-agents
+contextuate link-agents --check
+contextuate link-agents --harness claude,codex --claude-shim
+contextuate link-agents --agy-json</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 3. debt-sweep -->
+        <section id="debt-sweep" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate debt-sweep</h2>
+                            <span class="card-badge" style="margin-bottom:0;">&lt; 1s · Read-Only</span>
+                        </div>
+                        <p class="cmd-tagline">Deterministic scan for unlinked workarounds, long switch chains, mega-files, and duplicate top-level symbols.</p>
+                    </div>
+                    <a href="#debt-sweep" class="cmd-anchor">#debt-sweep</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Agents routinely bury silent <code>// TODO: quick fix for now</code> shims, inflate files into
+                        unmaintainable monoliths, append to giant <code>switch</code> chains, or duplicate types across
+                        files when rushing to make tests pass.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li><strong>Unlinked workarounds:</strong> Lexically extracts real comment spans (skipping string, template, and regex literals) to catch <code>TODO</code>, <code>FIXME</code>, <code>HACK</code>, <code>KLUDGE</code>, <code>for now</code>, <code>quick fix</code>, and <code>shim for</code> comments lacking a tracking issue (<code>WORKAROUND(org/repo#N)</code>).</li>
+                            <li><strong>Long <code>switch</code> chains:</strong> Flags <code>&ge; 8</code>-case switches (including Allman-style next-line braces) as map/registry refactor candidates.</li>
+                            <li><strong>Oversized files:</strong> Flags <code>&ge; 50 KB</code> source files before they turn into context-burning monoliths.</li>
+                            <li><strong>Duplicate top-level symbols:</strong> Surfaces identical class/struct/type declarations defined across multiple files.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Flags</div>
+                        <ul class="flag-list">
+                            <li><code>--diff [ref]</code> — Scan only files changed since <code>ref</code> (default <code>HEAD~1</code>) plus untracked working-tree files; ideal for PRs and diff-critic passes.</li>
+                            <li><code>--strict</code> — Exit non-zero in CI whenever unlinked workaround or debt comments are present.</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code>contextuate debt-sweep
+contextuate debt-sweep --diff
+contextuate debt-sweep --diff origin/main --strict</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 4. check-budgets -->
+        <section id="check-budgets" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate check-budgets</h2>
+                            <span class="card-badge" style="margin-bottom:0;">CI Gate</span>
+                        </div>
+                        <p class="cmd-tagline">Enforce hard byte, character, frontmatter, and cross-scope skill collision ceilings.</p>
+                    </div>
+                    <a href="#check-budgets" class="cmd-anchor">#check-budgets</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Harnesses silently truncate instruction files past hard byte limits (such as Antigravity's
+                        <code>24,000</code>-byte per-file cap) and drop skills or tools when frontmatter bloats —
+                        degrading agent quality with zero warning.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li>Enforces hard ceilings across every context artifact: repo <code>AGENTS.md &le; 6 KB</code>, <code>SKILL.md</code> body <code>&le; 3.5 KB</code> and <code>description &le; 240</code> chars, subagents <code>&le; 2.5 KB</code> (with forbidden <code>tools:</code> check), and <code>.cache/codebase_index.md &le; 8 KB</code>.</li>
+                            <li>Verifies every skill's directory name matches its YAML frontmatter <code>name</code>.</li>
+                            <li>Detects duplicate skill names within the repository and optionally against a global skills directory.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Flags</div>
+                        <ul class="flag-list">
+                            <li><code>--library</code> — Raises the repo <code>AGENTS.md</code> ceiling from <code>6 KB</code> to <code>18 KB</code> for multi-platform libraries.</li>
+                            <li><code>--global &lt;file&gt;</code> — Checks compiled global instruction files (<code>&ge; 20 KB</code> warn, <code>&ge; 24,000 B</code> hard fail).</li>
+                            <li><code>--global-skills &lt;dir&gt;</code> — Checks for skill-name collisions against a global skills directory (e.g., <code>~/.gemini/config/skills</code>).</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code>contextuate check-budgets
+contextuate check-budgets --library
+contextuate check-budgets --global ~/.gemini/GEMINI.md --global-skills ~/.gemini/config/skills</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 5. hooks -->
+        <section id="hooks" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate hooks</h2>
+                            <span class="card-badge" style="margin-bottom:0;">Pre-Call Guard + 4 Skills</span>
+                        </div>
+                        <p class="cmd-tagline">Install, verify, or uninstall pre-call <code>session-guard.mjs</code> hooks and sync bundled Antigravity skills.</p>
+                    </div>
+                    <a href="#hooks" class="cmd-anchor">#hooks</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Prose instructions cannot stop an idle 250k-token thread from re-billing uncached tokens after
+                        KV-cache expiry, nor keep bundled harness skills automatically in sync across CLI upgrades.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li>Installs pure zero-dependency Node.js ESM <code>session-guard.mjs</code> into <code>~/.gemini/config/hooks.json</code> under the named <code>"session-guard"</code> group (preserving sibling user hooks) with non-interactive <code>PATH</code> probing and Windows <code>cmd.exe</code>-safe quoting.</li>
+                            <li>Runs stepped tail-reads (<code>64 KB &rarr; 256 KB &rarr; 1 MB</code>, <code>&lt; 15 ms</code>) before model calls: defaults to zero-token inline UI nudges for stale-cache &amp; context ceilings (configurable to hard-stop in <code>config.json</code>), while enforcing hard-stops on <code>modelGuard</code>, <code>fanoutGuard</code>, and <code>tamperGuard</code>.</li>
+                            <li>Supports 1-shot resend, <code>!force</code> (<code>+100k</code> cooldown), <code>/compact</code> &amp; <code>/btw</code> bypass, and zero-subprocess reverse <code>!fork &lt;id&gt;</code> handoffs.</li>
+                            <li>Copies all 4 bundled Antigravity skills into <code>~/.gemini/config/skills/&lt;id&gt;/</code> with a <code>.contextuate-managed.json</code> ownership marker, protecting unmanaged user-owned skills and re-syncing automatically on global CLI upgrades.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Actions &amp; Flags</div>
+                        <ul class="flag-list">
+                            <li><code>status</code> — Detect installed harnesses and report hook registration, script parity, and bundled skill sync state.</li>
+                            <li><code>check [--harness &lt;name&gt;]</code> — Non-zero exit verification of hook config, script parity, and bundled skills.</li>
+                            <li><code>install --harness &lt;name&gt;</code> — Idempotently install <code>session-guard.mjs</code> and sync bundled skills (<code>antigravity</code> live; <code>claude</code>/<code>codex</code> report planned status).</li>
+                            <li><code>uninstall --harness &lt;name&gt;</code> — Cleanly remove the managed hook group and Contextuate-managed skills only.</li>
+                            <li><code>--home &lt;dir&gt;</code> — Override home directory for isolated testing or smoke checks.</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="cmd-block" style="margin-bottom:1.25rem;">
+                    <div class="cmd-block-label">4 Bundled Antigravity Skills Synced by <code>hooks install --harness antigravity</code></div>
+                    <div class="skill-grid" style="margin-bottom:0;">
+                        <div class="skill-card">
+                            <h4>gemini-orchestrator</h4>
+                            <p>Solo medium-tier default, high-tier design, bounded fast workers (&le; 3), Regression Fence, Diff Critic, No Silent Workarounds, and prompt-cache guardrails.</p>
+                        </div>
+                        <div class="skill-card">
+                            <h4>gemini-forkestrator</h4>
+                            <p>Deterministic multi-phase session chaining via <code>ctxu8 agy fork</code>, splitting long rollouts into fresh phase conversations sharing one living plan and handoff.</p>
+                        </div>
+                        <div class="skill-card">
+                            <h4>ctxu8-agy-conversations</h4>
+                            <p>Surface-safe Antigravity thread CRUD, project/model discovery, and handoffs via <code>~/.contextuate/bin/ctxu8 agy conversation</code>.</p>
+                        </div>
+                        <div class="skill-card">
+                            <h4>ctxu8-agy-daemon</h4>
+                            <p>Detached Antigravity Remote Control daemon restart, update, status, and log inspection that survive daemon self-stop.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <pre><code>contextuate hooks status
+contextuate hooks install --harness antigravity
+contextuate hooks check --harness antigravity
+contextuate hooks uninstall --harness antigravity</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 6. config -->
+        <section id="config" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate config</h2>
+                            <span class="card-badge" style="margin-bottom:0;">0700 / 0600 Perms</span>
+                        </div>
+                        <p class="cmd-tagline">Inspect and edit structured user configuration at <code>~/.contextuate/config.json</code>.</p>
+                    </div>
+                    <a href="#config" class="cmd-anchor">#config</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Scattered environment variables are invisible to non-login GUI/daemon hook runners and hard to
+                        audit. Users need one self-documenting, permission-hardened config file for every hook,
+                        Forkestrator, and update-check knob.
+                    </p>
+                </div>
+
+                <div class="cmd-grid">
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">How It Works</div>
+                        <ul class="cmd-list">
+                            <li>Stores structured JSON at <code>~/.contextuate/config.json</code> with strict <code>0700</code> directory and <code>0600</code> file permissions (enforced on create and write).</li>
+                            <li>Auto-seeds typed defaults for <code>hooks.sessionGuard.{enabled,stages,settings}</code>, <code>forkestrator</code>, <code>updates</code>, and <code>runtime</code> metadata.</li>
+                            <li>Maintains self-healing CLI shims (<code>~/.contextuate/bin/ctxu8</code> and <code>contextuate</code>) pinned to the active Node binary so non-login agent shells invoke Contextuate with zero PATH probing.</li>
+                            <li>Supports dot-path reads/writes and boolean toggles without hand-editing JSON.</li>
+                        </ul>
+                    </div>
+
+                    <div class="cmd-block">
+                        <div class="cmd-block-label">Key Actions</div>
+                        <ul class="flag-list">
+                            <li><code>show</code> — Print the full merged configuration JSON (and active file path).</li>
+                            <li><code>get &lt;key&gt;</code> — Read a single dot-path value (e.g., <code>hooks.sessionGuard.settings.staleCacheMode</code>).</li>
+                            <li><code>set &lt;key&gt; &lt;value&gt;</code> — Set a string, number, or boolean value atomically.</li>
+                            <li><code>enable &lt;key&gt;</code> / <code>disable &lt;key&gt;</code> — Set boolean toggles cleanly to <code>true</code> or <code>false</code>.</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code>ctxu8 config show
+ctxu8 config get hooks.sessionGuard.settings.staleCacheMode
+ctxu8 config set hooks.sessionGuard.settings.staleCacheMode block
+ctxu8 config disable hooks.sessionGuard.settings.modelGuard
+ctxu8 config set updates.intervalMinutes 60</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <!-- 7. agy -->
+        <section id="agy" class="cmd-section">
+            <div class="container">
+                <div class="cmd-header">
+                    <div>
+                        <div class="cmd-title-group">
+                            <h2>contextuate agy <span style="color:var(--text-dim);font-weight:500;">(ctxu8 agy)</span></h2>
+                            <span class="card-badge" style="margin-bottom:0;">Daemon · Conversations · Forkestrator</span>
+                        </div>
+                        <p class="cmd-tagline">Antigravity utilities for detached Remote Control daemon lifecycle, ConversationService CRUD, and Forkestrator multi-phase chaining.</p>
+                    </div>
+                    <a href="#agy" class="cmd-anchor">#agy</a>
+                </div>
+
+                <div class="cmd-block cmd-problem">
+                    <div class="cmd-block-label">Problem It Solves</div>
+                    <p>
+                        Restarting the Antigravity daemon from inside an active agent turn kills the agent's own shell;
+                        ad-hoc curl scripts against internal APIs break across surfaces; and multi-phase rollouts lose
+                        continuity or blow past context ceilings when jammed into one marathon thread.
+                    </p>
+                </div>
+
+                <div class="subcmd-grid">
+                    <div class="subcmd-card">
+                        <h3>1. Remote Control Daemon</h3>
+                        <p>Detached stop/start and upgrades via <code>systemd-run --user</code> (Linux), transient <code>launchd</code> LaunchAgent (macOS), or detached Node fallback, with single-instance locking and log rotation.</p>
+                        <ul class="flag-list">
+                            <li><code>agy restart</code> — Detached stop + start (reloads sidebar/project config).</li>
+                            <li><code>agy update</code> — Detached stop + <code>agy update</code> + start.</li>
+                            <li><code>agy status</code> — Read-only version, daemon status, serve PIDs, lock, and log tail.</li>
+                            <li><code>agy logs [N]</code> — Tail last <code>N</code> restart log lines (default <code>30</code>).</li>
+                        </ul>
+                    </div>
+
+                    <div class="subcmd-card">
+                        <h3>2. ConversationService CLI</h3>
+                        <p>Surface-safe conversation management over <code>$ANTIGRAVITY_LS_ADDRESS</code> with project name/folder/UUID resolution, clickable <code>conversation://</code> links, and 5-minute single-use <code>0600</code> delete nonces.</p>
+                        <ul class="flag-list">
+                            <li><code>list</code> / <code>find &lt;q&gt;</code> / <code>get &lt;q&gt;</code> — Search &amp; inspect threads (<code>--project</code>, <code>--tags</code>, <code>--include-archived</code>, <code>--json</code>).</li>
+                            <li><code>create</code> / <code>update</code> / <code>copy</code> — Spawn, annotate, pin, star, or handoff-copy with <code>--model</code>, <code>--thinking</code>, <code>--group</code>, <code>--prompt</code>.</li>
+                            <li><code>archive</code> / <code>unarchive</code> / <code>delete --confirm &lt;token&gt;</code> — Safe lifecycle controls.</li>
+                            <li><code>models</code> / <code>projects [q]</code> — Live <code>agy models</code> list &amp; project discovery (<code>*</code> marks current).</li>
+                        </ul>
+                    </div>
+
+                    <div class="subcmd-card">
+                        <h3>3. Forkestrator (<code>agy fork</code>)</h3>
+                        <p>Deterministic multi-phase session chaining under <code>~/.contextuate/forkestrator/&lt;groupId&gt;/</code> (<code>manifest.json</code>, <code>spec.md</code>, <code>handoff.md</code>, <code>sessions/</code>) with <code>[P0/N]</code> / <code>[Pk/N]</code> titles that stay visible in narrow sidebars.</p>
+                        <ul class="flag-list">
+                            <li><code>fork init</code> — Create group &amp; register Phase 0 (<code>--title</code>, <code>--phases</code>, <code>--gate auto|gated</code>, <code>--worktree</code>, <code>--branch</code>).</li>
+                            <li><code>fork next [groupId]</code> — Atomically update handoff + snapshot + spawn next phase (<code>--phase</code>, <code>--subtitle</code>, <code>--model</code>, <code>--thinking</code>, <code>--dry-run</code>).</li>
+                            <li><code>fork status</code> / <code>list</code> / <code>search &lt;q&gt;</code> — Inspect ledgers, commits, and saved artifacts (<code>--live</code>).</li>
+                            <li><code>fork close</code> / <code>prune</code> — Complete a group or prune old folders (<code>--older-than &lt;Nd&gt;</code>, <code>--dry-run</code>).</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <pre><code># Remote Control daemon (survives agent self-stop)
+ctxu8 agy status
+ctxu8 agy restart
+ctxu8 agy logs 30
+
+# Surface-safe ConversationService CRUD
+ctxu8 agy conversation models
+ctxu8 agy conversation projects
+ctxu8 agy conversation find "release prep" --json
+ctxu8 agy conversation create --title "Audit API" --model neon --thinking medium --prompt "..."
+
+# Forkestrator multi-phase chaining ([P0/N], [P1/N], ...)
+ctxu8 agy fork init --title "Auth Migration" --phases 3 --gate auto
+ctxu8 agy fork next --subtitle "Implement middleware" --summary "Schema &amp; tests landed"
+ctxu8 agy fork status --live</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <div class="container footer-inner">
+            <div>
+                <div class="footer-brand">
+                    <span>Created by <a href="https://github.com/geilt" target="_blank" rel="noopener">Alexander Conroy</a></span>
+                    <span>·</span>
+                    <a href="https://esotech.com" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);">
+                        <span>Maintained by</span>
+                        <img src="assets/esotech.png" alt="Esotech" class="footer-logo">
+                    </a>
+                </div>
+            </div>
+            <div class="footer-links">
+                <a href="index.html">Home</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/harnesses" target="_blank" rel="noopener">Harnesses</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/skills/multi-harness-authoring" target="_blank" rel="noopener">Authoring Skill</a>
+                <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+                <a href="https://github.com/esotech/contextuate/tree/v2.1.2" target="_blank" rel="noopener">Legacy v2</a>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        function flashCopied(btn) {
+            const orig = btn.innerText;
+            btn.innerText = 'Copied!';
+            setTimeout(() => { btn.innerText = orig; }, 1800);
+        }
+
+        function copyPre(btn) {
+            const code = btn.parentElement.querySelector('code');
+            navigator.clipboard.writeText(code.innerText).then(() => flashCopied(btn)).catch(() => {});
+        }
+
+        fetch('https://raw.githubusercontent.com/esotech/contextuate/main/package.json')
+            .then((r) => r.json())
+            .then((data) => {
+                if (data && data.version && data.version.startsWith('3.')) {
+                    document.getElementById('version-tag').textContent = 'v' + data.version;
+                }
+            })
+            .catch(() => {});
+    </script>
+</body>
+
+</html>

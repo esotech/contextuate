@@ -114,7 +114,7 @@ All notable changes to `@esotech/contextuate` are documented here.
 
 Clean-slate v3.0.0 rewrite shifting Contextuate from static v2 repo scaffolding to deterministic lifecycle hooks, automated context-budget checks, prompt-cache optimization, and modular per-harness adapters.
 
-> v2.1.2 is preserved on branch `legacy/v2` and tag `v2.1.2`.
+> v2.1.2 is preserved on git tag [`v2.1.2`](https://github.com/esotech/contextuate/tree/v2.1.2).
 
 ### Added
 - **Harness-Neutral Standards (`standard/`):** `CORE.md`, `DOCS-LAYOUT.md`, `PROMPT-CACHING.md`, and `MULTI-ROOT.md`.
