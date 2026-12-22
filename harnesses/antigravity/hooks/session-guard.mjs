@@ -57,7 +57,19 @@ const GUARD_PROTECTED_RE =
   /(?:\.gemini\/config\/(?:scripts\/session-guard\.mjs|scripts\/\.session-guard-state\.json|hooks\.json)|\.contextuate\/(?:config|session-guard)\.json)/i;
 const GUARD_PROTECTED_CLI_RE =
   /\b(?:contextuate|ctxu8)(?:\.mjs|\.cmd)?\s+(?:config\b|hooks\s+uninstall\b)/i;
-const FORKESTRATOR_HEADER_RE = /\[Forkestrator\s+group=([a-zA-Z0-9._-]+)/;
+const FORKESTRATOR_HEADER_RE = /\[Forkestrator\s+group=([a-zA-Z0-9._-]+)([^\]]*)\]/;
+const FORKESTRATOR_GATE_RE = /\bgate=([a-zA-Z0-9._-]+)/i;
+const FORK_GATE_BLOCKED_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'run_command',
+  'invoke_subagent',
+  'swarm',
+]);
+const AGY_CONV_CREATE_RE =
+  /(?:^|[;\n|&`(]\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:node(?:\.exe)?\s+)?(?:[^\s"'`]*[/\\])?(?:ctxu8|contextuate)(?:\.mjs|\.cmd)?\s+agy\s+conversation\s+create\b/i;
+const RAW_CREATE_CONV_URL_RE =
+  /(?:^|[;\n|&`(]\s*)(?:curl|wget)\b[\s\S]*?ConversationService\/CreateConversation\b/;
 
 function isCarbonHighModel(modelName) {
   return CARBON_HIGH_RE.test(String(modelName || ''));
@@ -166,6 +178,14 @@ function isFanoutGuardEnabled(cfg = {}) {
 
 function isTamperGuardEnabled(cfg = {}) {
   return resolveBool(cfg.tamperGuard, true);
+}
+
+function isForkGateGuardEnabled(cfg = {}) {
+  return resolveBool(cfg.forkGateGuard, true);
+}
+
+function isEmptySessionGuardEnabled(cfg = {}) {
+  return resolveBool(cfg.emptySessionGuard, true);
 }
 
 function matchesPrefix(userInput, prefixes) {
@@ -620,7 +640,96 @@ function isProtectedGuardTarget(name, args) {
   return false;
 }
 
-function evaluatePreToolUse(payload, cfg = {}) {
+function resolveForkestratorBaseDir(options = {}) {
+  const explicitDir = (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim();
+  if (explicitDir) return path.resolve(explicitDir);
+  const explicitCfg = (options.configPath || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
+  if (explicitCfg) return path.join(path.dirname(path.resolve(explicitCfg)), 'forkestrator');
+  return path.join(os.homedir(), '.contextuate', 'forkestrator');
+}
+
+function findActiveForkestratorPhase(convId, baseDir, preferredGroups = null) {
+  const id = String(convId || '').trim();
+  if (!id || id === 'ephemeral' || !baseDir || !fs.existsSync(baseDir)) return null;
+
+  let candidateDirs = [];
+  if (Array.isArray(preferredGroups)) {
+    for (const candidate of preferredGroups) {
+      const name = String(candidate || '').trim();
+      if (!name || name === '.' || name === '..' || !/^[a-zA-Z0-9._-]+$/.test(name)) continue;
+      if (!candidateDirs.includes(name)) candidateDirs.push(name);
+    }
+  } else {
+    try {
+      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) candidateDirs.push(entry.name);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  for (const dirName of candidateDirs) {
+    const groupDir = path.join(baseDir, dirName);
+    const manifestPath = path.join(groupDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) continue;
+    let raw = '';
+    try {
+      raw = fs.readFileSync(manifestPath, 'utf8');
+    } catch {
+      continue;
+    }
+    if (!raw.includes(id)) continue;
+    let manifest = null;
+    try {
+      manifest = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!manifest || manifest.status !== 'active' || !Array.isArray(manifest.phases)) continue;
+    const phase = manifest.phases.find((p) => p && p.sessionId === id);
+    if (!phase) continue;
+    return { groupId: manifest.groupId, groupDir, manifestPath, manifest, phase };
+  }
+  return null;
+}
+
+function detectEmptyConversationCommand(cmdStr) {
+  const raw = String(cmdStr || '').trim();
+  if (!raw) return null;
+
+  if (AGY_CONV_CREATE_RE.test(raw)) {
+    if (/(?:^|\s)(?:-h|--help|--allow-empty)(?=\s|$)/.test(raw)) {
+      return null;
+    }
+    const hasPromptFile = /(?:^|\s)--prompt-file(?:=|\s+)\S/.test(raw);
+    const promptMatch = raw.match(/(?:^|\s)--prompt(?:=|\s+)(?:"([^"]*)"|'([^']*)'|((?!-)\S+))/);
+    const promptValue = promptMatch ? (promptMatch[1] ?? promptMatch[2] ?? promptMatch[3] ?? '').trim() : '';
+    if (!hasPromptFile && !promptValue) {
+      return (
+        'Empty session guard: do not start a blank Antigravity conversation without an initial prompt. ' +
+        'Pass --prompt "<instructions>" or --prompt-file <path> (or --allow-empty if an intentionally blank thread is required).'
+      );
+    }
+    return null;
+  }
+
+  if (RAW_CREATE_CONV_URL_RE.test(raw)) {
+    if (/(?:^|\s)--allow-empty(?=\s|$)/.test(raw)) return null;
+    const bodyMatch = raw.match(/(?:^|\s)(?:-d|--data|--data-raw|--data-binary)(?:=|\s+)(?:'(\{[\s\S]*?\})'|"(\{[\s\S]*?\})")/);
+    const jsonBody = bodyMatch ? (bodyMatch[1] ?? bodyMatch[2] ?? '') : '';
+    if (jsonBody && !/"prompt"\s*:/.test(jsonBody)) {
+      return (
+        'Empty session guard: CreateConversation request omits "prompt", which spawns a blank idle conversation. ' +
+        'Include a non-empty "prompt": [{"text": "..."}] payload (or use ctxu8 agy conversation create --prompt "...").'
+      );
+    }
+  }
+
+  return null;
+}
+
+function evaluatePreToolUse(payload, cfg = {}, options = {}) {
   if (isDisabled(cfg)) return { decision: 'allow' };
   const toolCall = payload.toolCall;
   if (!toolCall || typeof toolCall !== 'object') return { decision: 'allow' };
@@ -644,6 +753,55 @@ function evaluatePreToolUse(payload, cfg = {}) {
       };
     }
     return { decision: 'allow' };
+  }
+
+  // Forkestrator Brief & Wait gate: while a gated phase is awaiting human approval on Turn 1,
+  // allow read-only inspection (read_file) and block mutating/execution tools until the user replies.
+  if (
+    cfg.forkestratorEnabled !== false &&
+    isForkGateGuardEnabled(cfg) &&
+    FORK_GATE_BLOCKED_TOOLS.has(name) &&
+    payload.conversationId
+  ) {
+    const convId = String(payload.conversationId).trim();
+    const baseDir = resolveForkestratorBaseDir({
+      configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
+      forkestratorDir: options.forkestratorDir,
+    });
+    const found = findActiveForkestratorPhase(convId, baseDir);
+    if (found && found.phase.status === 'gated') {
+      const total = found.manifest.totalPhases ? `/${found.manifest.totalPhases}` : '';
+      return {
+        decision: 'deny',
+        reason:
+          `Forkestrator Brief & Wait gate (Phase ${found.phase.phase}${total} of "${found.groupId}"): ` +
+          `This phase is waiting for human approval before executing. ` +
+          `Use read_file to read handoff.md/spec.md, present a concise Gate Brief in chat, ` +
+          `and wait for the user's reply before running commands, editing files, or spawning workers.`,
+      };
+    }
+    if (!found) {
+      const statePath = options.statePath || defaultStatePath();
+      const state = loadState(statePath);
+      const gatedGroup = state[convId]?.forkestrator_gated_group;
+      if (gatedGroup) {
+        return {
+          decision: 'deny',
+          reason:
+            `Forkestrator Brief & Wait gate ("${gatedGroup}"): ` +
+            `This phase is waiting for human approval before executing. ` +
+            `Present your read-only Gate Brief in chat and wait for the user's reply before running commands, editing files, or spawning workers.`,
+        };
+      }
+    }
+  }
+
+  // Empty-session guard: never spawn a blank Antigravity conversation without an initial prompt.
+  if (isEmptySessionGuardEnabled(cfg) && name === 'run_command') {
+    const emptyReason = detectEmptyConversationCommand(args.CommandLine || args.command || '');
+    if (emptyReason) {
+      return { decision: 'deny', reason: emptyReason };
+    }
   }
 
   if (!isFanoutGuardEnabled(cfg)) return { decision: 'allow' };
@@ -694,58 +852,90 @@ export function syncForkestratorPhaseRunning(convId, userInput, nowTs, options =
     if (options.enabled === false) return null;
     const id = String(convId || '').trim();
     if (!id || id === 'ephemeral') return null;
-    const explicitDir = (options.forkestratorDir || process.env.CONTEXTUATE_FORKESTRATOR_DIR || '').trim();
-    const explicitCfg = (options.configPath || process.env.CONTEXTUATE_CONFIG_PATH || '').trim();
-    const baseDir = explicitDir
-      ? path.resolve(explicitDir)
-      : explicitCfg
-        ? path.join(path.dirname(path.resolve(explicitCfg)), 'forkestrator')
-        : path.join(os.homedir(), '.contextuate', 'forkestrator');
+    const baseDir = resolveForkestratorBaseDir(options);
     if (!fs.existsSync(baseDir)) return null;
 
     const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
-    const candidateDirs = [];
+    let preferredGroups = null;
+    let headerGate = '';
     if (headerMatch) {
       const candidate = headerMatch[1];
       if (candidate === '.' || candidate === '..') return null;
-      candidateDirs.push(candidate);
-    } else if (!options.hasTranscriptFile) {
-      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
-        if (entry.isDirectory()) candidateDirs.push(entry.name);
-      }
-    } else {
-      return null;
+      preferredGroups = [candidate];
+      headerGate = (headerMatch[2]?.match(FORKESTRATOR_GATE_RE)?.[1] || '').toLowerCase();
     }
 
-    for (const dirName of candidateDirs) {
-      const groupDir = path.join(baseDir, dirName);
-      const manifestPath = path.join(groupDir, 'manifest.json');
-      if (!fs.existsSync(manifestPath)) continue;
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (!manifest || manifest.status !== 'active' || !Array.isArray(manifest.phases)) continue;
-      const phase = manifest.phases.find((p) => p && p.sessionId === id);
-      if (!phase) continue;
-      if (phase.status !== 'spawned' && phase.status !== 'gated') {
-        return { groupId: manifest.groupId, phase: phase.phase, updated: false };
-      }
+    const found = findActiveForkestratorPhase(id, baseDir, preferredGroups);
+    if (!found) return null;
+    const { groupDir, manifestPath, manifest, phase } = found;
 
-      const iso = new Date((Number.isFinite(nowTs) ? nowTs : Date.now() / 1000) * 1000).toISOString();
-      phase.status = 'running';
-      phase.startedAt = phase.startedAt || iso;
+    if (phase.status !== 'spawned' && phase.status !== 'gated') {
+      return { groupId: manifest.groupId, phase: phase.phase, status: phase.status, updated: false };
+    }
+
+    const hasPlannerResponse =
+      typeof options.hasPlannerResponse === 'boolean'
+        ? options.hasPlannerResponse
+        : Boolean(options.hasTranscriptFile);
+    const isGateBriefTurn = Boolean(headerMatch && headerGate === 'gated' && !hasPlannerResponse);
+    const iso = new Date((Number.isFinite(nowTs) ? nowTs : Date.now() / 1000) * 1000).toISOString();
+    const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const pad = String(Math.max(0, Math.trunc(Number(phase.phase) || 0))).padStart(2, '0');
+    const ledgerPath = path.join(groupDir, 'sessions', `${pad}-${safeId}.json`);
+
+    const persist = () => {
       manifest.updatedAt = iso;
       const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpManifest, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
       fs.renameSync(tmpManifest, manifestPath);
 
-      const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const pad = String(Math.max(0, Math.trunc(Number(phase.phase) || 0))).padStart(2, '0');
-      const ledgerPath = path.join(groupDir, 'sessions', `${pad}-${safeId}.json`);
       fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
       const tmpLedger = `${ledgerPath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpLedger, JSON.stringify(phase, null, 2) + '\n', 'utf8');
       fs.renameSync(tmpLedger, ledgerPath);
-      return { groupId: manifest.groupId, phase: phase.phase, updated: true };
+    };
+
+    // Brief & Wait Turn 1: keep phase status = 'gated' until the human replies on Turn 2+.
+    if (phase.status === 'gated' && isGateBriefTurn) {
+      phase.briefedAt = phase.briefedAt || iso;
+      persist();
+      return {
+        groupId: manifest.groupId,
+        phase: phase.phase,
+        status: 'gated',
+        updated: true,
+        briefing: true,
+      };
     }
+
+    // Legacy idle gated recovery: if an older version parked <NN>-pending-prompt.md on disk
+    // and Turn 1 arrived without the Forkestrator header, recover & deliver it automatically.
+    let injectedPrompt = '';
+    if (phase.status === 'gated' && !hasPlannerResponse && !headerMatch) {
+      const pendingPath = path.join(groupDir, 'sessions', `${pad}-pending-prompt.md`);
+      if (fs.existsSync(pendingPath)) {
+        try {
+          injectedPrompt = fs.readFileSync(pendingPath, 'utf8').trim();
+          fs.renameSync(pendingPath, path.join(groupDir, 'sessions', `${pad}-pending-prompt.delivered.md`));
+        } catch {}
+      }
+    }
+
+    const wasGated = phase.status === 'gated';
+    phase.status = 'running';
+    phase.startedAt = phase.startedAt || iso;
+    if (wasGated) {
+      phase.approvedAt = phase.approvedAt || iso;
+    }
+    persist();
+    return {
+      groupId: manifest.groupId,
+      phase: phase.phase,
+      status: 'running',
+      updated: true,
+      ...(wasGated ? { approved: true } : {}),
+      ...(injectedPrompt ? { injectedPrompt } : {}),
+    };
   } catch {}
   return null;
 }
@@ -755,7 +945,7 @@ export function evaluate(payload, options = {}) {
   const cfg = loadConfig(options.configPath || defaultConfigPath());
   if (payload.hookEventName === 'PreToolUse' || payload.toolCall) {
     if (cfg.preToolUseEnabled === false) return { decision: 'allow' };
-    return evaluatePreToolUse(payload, cfg);
+    return evaluatePreToolUse(payload, cfg, options);
   }
   if (isDisabled(cfg) || cfg.preInvocationEnabled === false) return {};
 
@@ -808,13 +998,56 @@ export function evaluate(payload, options = {}) {
   const convId = String(payload.conversationId || transcriptRaw || 'ephemeral');
   const stepIdx = last ? last.step_index : -1;
 
+  let forkSyncRes = null;
   if (payload.conversationId && cfg.forkestratorEnabled !== false) {
-    syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
+    const headerMatch = String(userInput || '').match(FORKESTRATOR_HEADER_RE);
+    const headerGate = headerMatch ? (headerMatch[2]?.match(FORKESTRATOR_GATE_RE)?.[1] || '').toLowerCase() : '';
+    const isGateBriefTurn = Boolean(headerMatch && headerGate === 'gated' && !last);
+
+    forkSyncRes = syncForkestratorPhaseRunning(payload.conversationId, userInput, nowTs, {
       configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
       forkestratorDir: options.forkestratorDir,
-      hasTranscriptFile,
+      hasPlannerResponse: Boolean(last),
       enabled: cfg.forkestratorEnabled !== false,
     });
+
+    // Track Brief & Wait gate in session-guard state to eliminate any sub-ms manifest write race
+    // on Turn 1, and clear it automatically once the user replies on Turn 2+.
+    if (forkSyncRes?.briefing || (isGateBriefTurn && headerMatch[1] !== '.' && headerMatch[1] !== '..')) {
+      const state = loadState(statePath);
+      const existing = state[convId];
+      const entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+      entry.forkestrator_gated_group = forkSyncRes?.groupId || headerMatch[1];
+      entry.updated_at = nowTs;
+      state[convId] = entry;
+      saveState(statePath, state);
+    } else if (forkSyncRes?.approved || forkSyncRes?.status === 'running' || Boolean(last)) {
+      const state = loadState(statePath);
+      if (state[convId]?.forkestrator_gated_group) {
+        const entry = { ...state[convId] };
+        delete entry.forkestrator_gated_group;
+        entry.updated_at = nowTs;
+        state[convId] = entry;
+        saveState(statePath, state);
+      }
+    }
+  }
+
+  if (forkSyncRes?.injectedPrompt) {
+    const recoveredMsg =
+      `[Forkestrator Pending Handoff Recovered — group=${forkSyncRes.groupId} phase=${forkSyncRes.phase}]\n\n` +
+      `This gated phase conversation was created idle without an initial prompt. ` +
+      `The saved Forkestrator handoff is injected below — read handoff.md immediately and address the user's message with full phase context:\n\n` +
+      forkSyncRes.injectedPrompt;
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: recoveredMsg,
+          },
+        },
+      ],
+    };
   }
 
   // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.

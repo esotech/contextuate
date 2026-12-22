@@ -22,6 +22,8 @@ export const DEFAULT_SESSION_GUARD_HOOK = Object.freeze({
     modelGuard: true,
     fanoutGuard: true,
     tamperGuard: true,
+    forkGateGuard: true,
+    emptySessionGuard: true,
     staleCacheMode: 'nudge',
     staleCacheLargeThreadIdleMinutes: 60,
     staleCacheLargeThreadMinTokens: 150_000,
@@ -356,6 +358,8 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`settings.modelGuard\` (\`true\`) — Guard Carbon Medium/High/XHigh on main thread without \`/gemini-orchestrator\` (persisted per thread once \`gemini-orchestrator\` is active).
   - \`settings.fanoutGuard\` (\`true\`) — Guard \`/teamwork\`, \`/swarm\` without active \`gemini-orchestrator\`, and Carbon inheritance in \`PreToolUse\`.
   - \`settings.tamperGuard\` (\`true\`) — Block subagents/swarm workers from modifying guard files, config, or running \`contextuate config\`.
+  - \`settings.forkGateGuard\` (\`true\`) — Enforce read-only Brief & Wait during Turn 1 of \`gated\` Forkestrator phases (blocking mutating tools until the user replies) and auto-recover any legacy pending prompts.
+  - \`settings.emptySessionGuard\` (\`true\`) — Block \`ctxu8 agy conversation create\` (and inline \`CreateConversation\` requests) that omit a prompt unless \`--allow-empty\` is explicitly passed.
   - \`settings.staleCacheMode\` (\`"nudge"\` | \`"block"\`, default \`"nudge"\`) — Non-blocking banner or hard-stop when prompt cache goes stale.
   - \`settings.staleCacheLargeThreadIdleMinutes\` (\`60\`) / \`staleCacheLargeThreadMinTokens\` (\`150000\`) — Set either to \`0\` to disable.
   - \`settings.staleCacheMediumThreadIdleMinutes\` (\`120\`) / \`staleCacheMediumThreadMinTokens\` (\`80000\`) — Set either to \`0\` to disable.
@@ -366,7 +370,7 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`settings.forkArchiveSource\` (\`false\`) — Also pass \`--archive\` when stamping retired \`!fork\` source threads (pinned threads are preserved).
 - \`forkestrator\`
   - \`enabled\` (\`true\`) — Enable \`ctxu8 agy fork\` phased orchestration and session-start status tracking.
-  - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` spawns the next phase immediately; \`"gated"\` creates it idle for human confirmation.
+  - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` executes the next phase immediately; \`"gated"\` spawns a read-only Brief & Wait turn that summarizes \`handoff.md\` in chat and pauses for human approval before executing.
   - \`maxPhases\` (\`12\`) — Hard safety ceiling on phases per forkestration group.
   - \`defaultModel\` (\`"gemini-4-neon-medium"\`) / \`defaultThinking\` (\`"medium"\`) — Default model & thinking level for spawned phases.
   - \`snapshotHandoff\` (\`true\`) — Snapshot \`artifacts/handoff.md\` into \`sessions/<NN>-<id>.handoff.md\` at every phase transition.
