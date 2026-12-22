@@ -2,6 +2,17 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.4.1] - 2026-12-22
+
+### Fixed
+- **Forkestrator `gated` mode → Brief & Wait (`cli/agy-fork.mjs`, `harnesses/antigravity/hooks/session-guard.mjs`, PR `#65`):**
+  - Replaced idle blank conversation creation (and unconsumed `*-pending-prompt.md` files) with a read-only Turn-1 **Brief & Wait** kickoff prompt so `gated` phase conversations immediately display the phase plan, preconditions, and approval request in chat.
+  - Fixed `syncForkestratorPhaseRunning` to check `hasPlannerResponse` (`Boolean(last)`) instead of `!hasTranscriptFile`, eliminating stuck `"status": "gated"` manifests when Antigravity writes step-0 `USER_INPUT` before firing `PreInvocation`.
+  - Persisted `manifest.json` and the session ledger immediately after `CreateConversation` (before `UpdateConversation`), included `'gated'` phases in `fork close`, and added automatic Turn-1 recovery for legacy `*-pending-prompt.md` files via `injectSteps`.
+- **Blank conversation prevention & Brief-and-Wait gate guards (`cli/agy-conversation.mjs`, `harnesses/antigravity/hooks/session-guard.mjs`, `cli/runtime-config.mjs`, PR `#65`):**
+  - Required `--prompt` or `--prompt-file` on `ctxu8 agy conversation create` unless `--allow-empty` is explicitly passed.
+  - Added `hooks.sessionGuard.settings.forkGateGuard` (default `true`, enforcing read-only Turn-1 execution on `gated` Forkestrator phases until the user replies on Turn 2+) and `hooks.sessionGuard.settings.emptySessionGuard` (default `true`, blocking blank `agy conversation create` and inline `CreateConversation` commands without a prompt).
+
 ## [3.4.0] - 2026-12-22
 
 ### Added
