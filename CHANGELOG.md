@@ -2,6 +2,18 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.5.0] - 2026-12-23
+
+### Added
+- **Forkestrator dynamic sub-phase expansion (`cli/agy-fork.mjs`, `cli/runtime-config.mjs`, PR `#68`):**
+  - Added `ctxu8 agy fork expand [groupId] --add <N> [--subphases <N>] [--reason "..."] [--from-phase <k>] [--force]` for bounded, non-recursive (`depth=1`) sub-phase expansion from static (`depth=0`) phases.
+  - Enforced `maxExpansionsPerPhase: 4`, `maxDynamicPhases: 6`, and `maxPhases: 12` caps, stamped `depth=1` / `expandedByPhase`, and added early-completion short-circuit instructions.
+- **Phase 0 Control Center watcher, live Origin title status & targeted steering (`cli/agy-fork.mjs`, `cli/conversation-titles.mjs`, `cli/runtime-config.mjs`, `harnesses/antigravity/hooks/session-guard.mjs`, `harnesses/antigravity/skills/gemini-forkestrator/SKILL.md`, PR `#68`):**
+  - Added `formatOriginStatusTitle()` (`[P0/N · ▶ P<k>]`, `[P0/N · ⏸ P<k>]`, `[P0/N · ✖ P<k>]`, `[P0/N · ⏹ P<k>]`, `[P0/N · ⏹ aborted]`, `[P0/N · ✓]`) composing idempotently with `--stamp` and auto-updating Phase 0's title across `next`, `expand`, `report`, `pause`, `resume`, `abort`, `gate`, `close`, and `watch`.
+  - Added `ctxu8 agy fork watch [groupId] [--since <cursor>] [--interval <sec>] [--timeout <dur>] [--live] [--once]` to poll `manifest.json` + optional live `GetConversation` `runState` at 0 LLM tokens, waking Origin only on real transitions, gated Brief & Wait pauses, or live `RUN_STATE_IDLE` stalls with clickable Phase Index tables (`[Phase k](conversation://<id>)`) and compact summaries (`maxSummaryChars: 400`).
+  - Added `fork report`, `fork pause [--hard]`, `fork resume`, `fork abort`, `fork gate <auto|gated>`, and phase-targeted `fork steer --phase <N|next|all> --note "..."` (delivered once via `session-guard` `PreInvocation` `injectSteps` and expired on phase completion; `pause --hard` and `abort` enforced via `PreToolUse` on execution phases).
+  - Added structured `forkestrator` config defaults in `~/.contextuate/config.json` (`watchMode: "off"`, `watchIntervalSeconds: 15`, `watchTimeoutMinutes: 60`, `originTitleStatus: true`, `maxSummaryChars: 400`).
+
 ## [3.4.1] - 2026-12-22
 
 ### Fixed

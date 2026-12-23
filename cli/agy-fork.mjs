@@ -14,13 +14,36 @@ import {
   resolveProjectSpec,
   resolveServiceConfig,
 } from './agy-conversation.mjs';
-import { formatPhaseTitle, formatStampedTitle, normalizeStampMode } from './conversation-titles.mjs';
+import {
+  formatOriginStatusTitle,
+  formatPhaseTitle,
+  formatStampedTitle,
+  normalizeStampMode,
+} from './conversation-titles.mjs';
 import { getForkestratorConfig, getForkestratorDir } from './runtime-config.mjs';
 
 export { formatPhaseTitle };
 
 const MANIFEST_VERSION = 1;
-const VALID_SUBACTIONS = new Set(['init', 'next', 'spawn', 'status', 'list', 'search', 'close', 'prune']);
+const VALID_SUBACTIONS = new Set([
+  'init',
+  'next',
+  'spawn',
+  'expand',
+  'watch',
+  'report',
+  'pause',
+  'resume',
+  'abort',
+  'gate',
+  'steer',
+  'status',
+  'list',
+  'search',
+  'close',
+  'prune',
+]);
+const VALID_REPORT_STATUSES = new Set(['running', 'waiting', 'blocked', 'failed', 'completed']);
 
 function isoNow(now = null) {
   if (now instanceof Date) return now.toISOString();
@@ -275,10 +298,16 @@ function buildNextPhasePrompt({
   commitSha,
   customPrompt,
   gateMode = 'auto',
+  depth = 0,
+  dynamic = false,
+  expandedByPhase = null,
+  steeringNotes = [],
 }) {
   const effectiveGateMode = gateMode === 'gated' ? 'gated' : 'auto';
+  const isDynamic = Boolean(dynamic || depth >= 1);
+  const depthTag = isDynamic ? ` depth=${depth || 1}` : '';
   const lines = [
-    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} gate=${effectiveGateMode} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
+    `[Forkestrator group=${manifest.groupId} phase=${nextPhase}/${manifest.totalPhases} gate=${effectiveGateMode}${depthTag} origin=${manifest.originSessionId || 'local'} prev=${prevSessionId || 'local'}]`,
     '',
     `## Forkestration Handoff — Phase ${nextPhase}/${manifest.totalPhases}: ${manifest.title}`,
     '',
@@ -287,6 +316,13 @@ function buildNextPhasePrompt({
     `- **Living Handoff (read first):** \`${paths.handoffPath}\``,
     `- **Master Spec (reference as needed):** \`${paths.specPath}\``,
   ];
+  if (isDynamic) {
+    const parentNote =
+      expandedByPhase !== null && expandedByPhase !== undefined
+        ? ` (expanded from Phase ${expandedByPhase}; cannot expand further)`
+        : ' (dynamic sub-phase; cannot expand further)';
+    lines.push(`- **Phase Depth:** \`depth=${depth || 1}\`${parentNote}`);
+  }
   if (manifest.worktree) lines.push(`- **Worktree / Repo:** \`${manifest.worktree}\``);
   if (manifest.branch) lines.push(`- **Branch:** \`${manifest.branch}\``);
   if (commitSha) lines.push(`- **Expected HEAD:** \`${commitSha}\``);
@@ -319,6 +355,22 @@ function buildNextPhasePrompt({
       ? `3. When Phase ${nextPhase} passes verification, update \`${paths.handoffPath}\` for Phase ${nextPhase + 1} and run \`ctxu8 agy fork next ${manifest.groupId}\` (never run plan-edit and spawn in parallel).`
       : `3. This is the final phase (${nextPhase}/${manifest.totalPhases}). When verification passes, update \`${paths.handoffPath}\` and run \`ctxu8 agy fork close ${manifest.groupId}\`.`,
   );
+  if (nextPhase < manifest.totalPhases) {
+    lines.push(
+      `4. **Early completion short-circuit:** If all planned work, verification, and audits are complete early, proceed directly to final closeout, update \`${paths.handoffPath}\`, and run \`ctxu8 agy fork close ${manifest.groupId}\`.`,
+    );
+  }
+  lines.push(
+    `${nextPhase < manifest.totalPhases ? '5' : '4'}. **Report blockers:** If verification fails or you must stop without advancing, run \`ctxu8 agy fork report ${manifest.groupId} --status blocked --summary "<1-line reason>"\` before ending your turn.`,
+  );
+
+  if (Array.isArray(steeringNotes) && steeringNotes.length > 0) {
+    lines.push(
+      '',
+      '### Steering Directives (from Origin)',
+      ...steeringNotes.map((s) => `- (#${s.seq}${s.targetPhase === 'all' ? ', all phases' : `, Phase ${s.targetPhase}`}) ${s.note}`),
+    );
+  }
 
   if (customPrompt) {
     lines.push('', '### Phase Instructions', customPrompt.trim());
@@ -345,6 +397,245 @@ function readOptionalText(inlineText, filePath, label) {
     return fs.readFileSync(path.resolve(filePath), 'utf8');
   }
   return inlineText ? String(inlineText) : '';
+}
+
+function normalizeSummary(raw, maxChars = 400) {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) >= 80 ? Math.trunc(Number(maxChars)) : 400;
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit - 1).trimEnd()}…`;
+}
+
+function getExecutionPhases(manifest) {
+  return (Array.isArray(manifest?.phases) ? manifest.phases : []).filter((p) => Number(p.phase) >= 1);
+}
+
+function computeOriginState(manifest, liveStates = {}) {
+  const execPhases = getExecutionPhases(manifest);
+  const latest = execPhases.length ? execPhases[execPhases.length - 1] : null;
+  const activePhase = latest ? Number(latest.phase) || 0 : 0;
+
+  const stalledPhases = [];
+  for (const p of execPhases) {
+    const live = p.sessionId ? liveStates[p.sessionId] || null : null;
+    if (p.status === 'running' && live === 'RUN_STATE_IDLE') {
+      stalledPhases.push({
+        phase: Number(p.phase),
+        sessionId: p.sessionId,
+        reason: 'idle_without_advance',
+      });
+    } else if (p.status === 'gated' && (p.briefedAt || live === 'RUN_STATE_IDLE')) {
+      stalledPhases.push({
+        phase: Number(p.phase),
+        sessionId: p.sessionId,
+        reason: 'awaiting_gate_approval',
+      });
+    }
+  }
+
+  let state = 'plan';
+  if (manifest.status === 'completed') {
+    state = 'completed';
+  } else if (manifest.status === 'aborted') {
+    state = 'aborted';
+  } else if (manifest.status === 'paused') {
+    state = 'paused';
+  } else if (!latest) {
+    state = 'plan';
+  } else if (latest.status === 'blocked' || latest.status === 'failed') {
+    state = 'blocked';
+  } else if (latest.status === 'waiting' || latest.status === 'gated') {
+    state = 'waiting';
+  } else if (stalledPhases.some((s) => s.phase === activePhase)) {
+    state = 'waiting';
+  } else {
+    state = 'running';
+  }
+
+  return { state, activePhase, stalledPhases };
+}
+
+async function syncOriginTitle(manifest, opts, { forkCfg = null, liveStates = {} } = {}) {
+  const effectiveCfg = forkCfg || getForkestratorConfig({ configPath: opts.configPath });
+  if (effectiveCfg.originTitleStatus === false) return null;
+  if (!manifest?.originSessionId || !hasLiveService(opts) || opts.noService) return null;
+
+  const { state, activePhase } = computeOriginState(manifest, liveStates);
+  const title = formatOriginStatusTitle({
+    totalPhases: manifest.totalPhases,
+    title: manifest.title,
+    state,
+    activePhase,
+    includeStatus: state !== 'plan',
+  });
+  if (!title || manifest.originStatusTitle === title) {
+    return title || null;
+  }
+
+  try {
+    await callConversationService(
+      'UpdateConversation',
+      {
+        conversationId: manifest.originSessionId,
+        annotations: { title },
+      },
+      opts,
+    );
+    manifest.originStatusTitle = title;
+    return title;
+  } catch (err) {
+    if (opts.strictService) throw err;
+    return null;
+  }
+}
+
+function collectPendingSteering(manifest, phaseNum) {
+  const list = Array.isArray(manifest?.steering) ? manifest.steering : [];
+  const key = String(phaseNum);
+  return list.filter((entry) => {
+    if (!entry || entry.expiredAt) return false;
+    const delivered = entry.deliveredTo && typeof entry.deliveredTo === 'object' ? entry.deliveredTo : {};
+    if (delivered[key]) return false;
+    return entry.targetPhase === 'all' || Number(entry.targetPhase) === Number(phaseNum);
+  });
+}
+
+function expireMissedSteering(manifest, completedPhase, now) {
+  const list = Array.isArray(manifest?.steering) ? manifest.steering : [];
+  const key = String(completedPhase);
+  let changed = false;
+  for (const entry of list) {
+    if (!entry || entry.expiredAt) continue;
+    if (entry.targetPhase === 'all') continue;
+    if (Number(entry.targetPhase) !== Number(completedPhase)) continue;
+    const delivered = entry.deliveredTo && typeof entry.deliveredTo === 'object' ? entry.deliveredTo : {};
+    if (!delivered[key]) {
+      entry.expiredAt = now;
+      entry.expiredReason = `Phase ${completedPhase} completed before delivery`;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function computeWatchSnapshot(manifest, liveStates = {}) {
+  const { state, activePhase, stalledPhases } = computeOriginState(manifest, liveStates);
+  const execPhases = getExecutionPhases(manifest);
+  const index = execPhases.map((p) => {
+    const liveRunState = p.sessionId ? liveStates[p.sessionId] || null : null;
+    return {
+      phase: Number(p.phase),
+      status: p.status || 'unknown',
+      liveRunState,
+      sessionId: p.sessionId || null,
+      link: p.sessionId ? formatConversationUrl(p.sessionId) : null,
+      markdownLink: p.sessionId ? `[Phase ${p.phase}](${formatConversationUrl(p.sessionId)})` : null,
+      title: p.title || '',
+      depth: Number(p.depth) || 0,
+      dynamic: Boolean(p.dynamic || Number(p.depth) >= 1),
+      expandedByPhase: p.expandedByPhase ?? null,
+      commitSha: p.commitSha || null,
+      summary: p.summary || null,
+      outcome: p.outcome || null,
+      briefedAt: p.briefedAt || null,
+      approvedAt: p.approvedAt || null,
+    };
+  });
+
+  const missedSteering = (Array.isArray(manifest.steering) ? manifest.steering : [])
+    .filter((s) => s && s.expiredAt)
+    .map((s) => ({
+      seq: s.seq,
+      targetPhase: s.targetPhase,
+      note: s.note,
+      expiredAt: s.expiredAt,
+      expiredReason: s.expiredReason || null,
+    }));
+
+  const pendingSteeringCount = (Array.isArray(manifest.steering) ? manifest.steering : []).filter(
+    (s) => s && !s.expiredAt && Object.keys(s.deliveredTo || {}).length === 0,
+  ).length;
+
+  const fingerprintPayload = {
+    status: manifest.status,
+    gateMode: manifest.gateMode,
+    totalPhases: manifest.totalPhases,
+    expansionsCount: Array.isArray(manifest.expansions) ? manifest.expansions.length : 0,
+    pauseReason: manifest.pauseReason || null,
+    abortReason: manifest.abortReason || null,
+    summary: manifest.summary || null,
+    state,
+    activePhase,
+    stalledPhases,
+    missedSteeringCount: missedSteering.length,
+    pendingSteeringCount,
+    phases: index.map((p) => ({
+      phase: p.phase,
+      status: p.status,
+      liveRunState: p.liveRunState,
+      sessionId: p.sessionId,
+      commitSha: p.commitSha,
+      summary: p.summary,
+      briefedAt: p.briefedAt,
+      approvedAt: p.approvedAt,
+    })),
+  };
+
+  const cursor = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(fingerprintPayload))
+    .digest('hex')
+    .slice(0, 16);
+
+  return {
+    cursor,
+    done: manifest.status === 'completed' || manifest.status === 'aborted',
+    groupStatus: manifest.status,
+    state,
+    activePhase,
+    totalPhases: manifest.totalPhases,
+    gateMode: manifest.gateMode,
+    expansionsCount: fingerprintPayload.expansionsCount,
+    stalledPhases,
+    missedSteering,
+    pendingSteeringCount,
+    summary: manifest.summary || null,
+    index,
+  };
+}
+
+function formatPhaseIndexMarkdown(snapshot, manifest) {
+  const lines = [
+    `Forkestration: ${manifest.groupId} [${snapshot.groupStatus} / ${snapshot.state}] (${snapshot.index.length}/${snapshot.totalPhases} phases, gate=${snapshot.gateMode})`,
+  ];
+  if (snapshot.index.length) {
+    lines.push('', '| Phase | Status | Link | Commit | Summary |', '|---|---|---|---|---|');
+    for (const p of snapshot.index) {
+      const dyn = p.dynamic ? ` (sub of P${p.expandedByPhase ?? '?'})` : '';
+      const live = p.liveRunState ? ` (${p.liveRunState.replace(/^RUN_STATE_/, '')})` : '';
+      const link = p.markdownLink || '(local)';
+      const sha = p.commitSha ? `\`${p.commitSha}\`` : '—';
+      const sum = p.summary ? p.summary.replace(/\|/g, '\\|') : '—';
+      lines.push(`| P${p.phase}${dyn} | ${p.status}${live} | ${link} | ${sha} | ${sum} |`);
+    }
+  }
+  if (snapshot.stalledPhases.length) {
+    lines.push(
+      '',
+      'Attention:',
+      ...snapshot.stalledPhases.map((s) => `- Phase ${s.phase}: ${s.reason} (${formatConversationUrl(s.sessionId)})`),
+    );
+  }
+  if (snapshot.missedSteering.length) {
+    lines.push(
+      '',
+      'Missed Steering:',
+      ...snapshot.missedSteering.map((m) => `- #${m.seq} (Phase ${m.targetPhase}): ${m.note}`),
+    );
+  }
+  lines.push('', `Cursor: ${snapshot.cursor}`);
+  return lines.join('\n');
 }
 
 async function handleInit(opts) {
@@ -435,6 +726,8 @@ async function handleInit(opts) {
     parentSessionId: null,
     title: originTitle,
     model: null,
+    depth: 0,
+    dynamic: false,
     status: 'running',
     commitSha: gitInfo.commitSha,
     summary: null,
@@ -590,11 +883,21 @@ async function handleNext(opts) {
           execImpl: opts.execImpl,
         });
 
+  const dynamicMeta = manifest.dynamicPhaseMap?.[String(nextPhase)] || null;
+  const isDynamicPhase = Boolean(
+    dynamicMeta && (dynamicMeta.dynamic === true || Number(dynamicMeta.depth) >= 1),
+  );
+  const phaseDepth = isDynamicPhase ? Number(dynamicMeta.depth) || 1 : 0;
+  const expandedByPhase =
+    isDynamicPhase && dynamicMeta.expandedByPhase !== undefined ? dynamicMeta.expandedByPhase : null;
+
   const effectiveManifest = {
     ...manifest,
     worktree: opts.worktree ? path.resolve(opts.worktree) : manifest.worktree,
     branch: manifest.branch || gitInfo.branch || null,
   };
+  const pendingSteering = collectPendingSteering(manifest, nextPhase);
+  const compactSummary = normalizeSummary(opts.summary, forkCfg.maxSummaryChars);
   const fullPrompt = buildNextPhasePrompt({
     manifest: effectiveManifest,
     paths,
@@ -604,6 +907,10 @@ async function handleNext(opts) {
     commitSha,
     customPrompt,
     gateMode,
+    depth: phaseDepth,
+    dynamic: isDynamicPhase,
+    expandedByPhase,
+    steeringNotes: pendingSteering,
   });
   if (!String(fullPrompt || '').trim()) {
     throw new Error(`Refusing to spawn Phase ${nextPhase}: generated phase prompt is empty.`);
@@ -662,12 +969,21 @@ async function handleNext(opts) {
     prevEntry.status = 'completed';
     prevEntry.completedAt = prevEntry.completedAt || now;
     if (commitSha) prevEntry.commitSha = commitSha;
-    if (opts.summary) prevEntry.summary = opts.summary;
+    if (compactSummary) prevEntry.summary = compactSummary;
     if (snapshotPath) prevEntry.handoffSnapshot = snapshotPath;
+    expireMissedSteering(manifest, prevEntry.phase, now);
     writeJsonAtomic(
       sessionLedgerPath(paths.sessionsDir, prevEntry.phase, prevEntry.sessionId || `phase-${prevEntry.phase}`),
       prevEntry,
     );
+  }
+
+  if (pendingSteering.length > 0) {
+    const nextKey = String(nextPhase);
+    for (const s of pendingSteering) {
+      if (!s.deliveredTo || typeof s.deliveredTo !== 'object') s.deliveredTo = {};
+      s.deliveredTo[nextKey] = now;
+    }
   }
 
   manifest.updatedAt = now;
@@ -695,6 +1011,9 @@ async function handleNext(opts) {
     title: phaseTitle,
     model: resolvedModel || null,
     gateMode,
+    depth: phaseDepth,
+    dynamic: isDynamicPhase,
+    ...(expandedByPhase !== null ? { expandedByPhase } : {}),
     status: gateMode === 'gated' ? 'gated' : 'spawned',
     commitSha: commitSha,
     summary: null,
@@ -733,6 +1052,11 @@ async function handleNext(opts) {
     }
   }
 
+  const originTitleUpdated = await syncOriginTitle(manifest, opts, { forkCfg });
+  if (originTitleUpdated) {
+    writeJsonAtomic(paths.manifestPath, manifest);
+  }
+
   const url = formatConversationUrl(conv.id);
   const markdownLink = formatConversationLink(conv, phaseTitle);
 
@@ -767,6 +1091,190 @@ async function handleNext(opts) {
   return result;
 }
 
+async function handleExpand(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  if (!forkCfg.enabled && !opts.force) {
+    throw new Error(
+      'Forkestrator is disabled in config (forkestrator.enabled = false). Run "ctxu8 config enable forkestrator.enabled" or pass --force.',
+    );
+  }
+
+  const rawAdd = opts.add;
+  const parsedAdd = Number(rawAdd);
+  if (rawAdd === undefined || rawAdd === '' || !Number.isFinite(parsedAdd) || parsedAdd < 1 || !Number.isInteger(parsedAdd)) {
+    throw new Error('fork expand requires --add <N> (positive integer; alias: --subphases <N>).');
+  }
+  const addCount = Math.trunc(parsedAdd);
+
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  if (manifest.status !== 'active' && !opts.force) {
+    throw new Error(`Forkestration group "${groupId}" is ${manifest.status}. Pass --force to override.`);
+  }
+
+  const phases = Array.isArray(manifest.phases) ? manifest.phases : [];
+  let callerEntry = null;
+  let callerPhaseNum = 0;
+
+  if (cfg.currentConversationId) {
+    callerEntry = phases.find((p) => p.sessionId && p.sessionId === cfg.currentConversationId) || null;
+  }
+  if (callerEntry) {
+    callerPhaseNum = Number(callerEntry.phase) || 0;
+  } else if (opts.fromPhase !== undefined && opts.fromPhase !== '') {
+    const parsedFrom = Number(opts.fromPhase);
+    if (!Number.isFinite(parsedFrom) || parsedFrom < 0 || !Number.isInteger(parsedFrom)) {
+      throw new Error(`Invalid --from-phase "${opts.fromPhase}". Expected a non-negative integer.`);
+    }
+    callerPhaseNum = Math.trunc(parsedFrom);
+    callerEntry = phases.find((p) => Number(p.phase) === callerPhaseNum) || null;
+  } else if (phases.length > 0) {
+    callerEntry = phases.reduce(
+      (best, p) => ((Number(p.phase) || 0) >= (Number(best.phase) || 0) ? p : best),
+      phases[0],
+    );
+    callerPhaseNum = Number(callerEntry.phase) || 0;
+  }
+
+  const dynamicMap =
+    manifest.dynamicPhaseMap &&
+    typeof manifest.dynamicPhaseMap === 'object' &&
+    !Array.isArray(manifest.dynamicPhaseMap)
+      ? { ...manifest.dynamicPhaseMap }
+      : {};
+  const callerDynamicMeta = dynamicMap[String(callerPhaseNum)] || null;
+  const callerDepth = Number.isFinite(Number(callerEntry?.depth))
+    ? Number(callerEntry.depth)
+    : Number.isFinite(Number(callerDynamicMeta?.depth))
+      ? Number(callerDynamicMeta.depth)
+      : 0;
+  const callerIsDynamic =
+    callerEntry?.dynamic === true || callerDynamicMeta?.dynamic === true || callerDepth >= 1;
+
+  if ((callerDepth >= 1 || callerIsDynamic) && !opts.force) {
+    throw new Error(
+      `Refusing recursive expansion from Phase ${callerPhaseNum} (depth=${callerDepth || 1}): dynamically created phases cannot expand further. Pass --force to override.`,
+    );
+  }
+
+  const alreadyExpandedByCaller = Object.values(dynamicMap).filter(
+    (meta) => meta && Number(meta.expandedByPhase) === callerPhaseNum,
+  ).length;
+  if (alreadyExpandedByCaller + addCount > forkCfg.maxExpansionsPerPhase && !opts.force) {
+    throw new Error(
+      `Expanding Phase ${callerPhaseNum} by ${addCount} would reach ${alreadyExpandedByCaller + addCount} dynamic sub-phases, exceeding maxExpansionsPerPhase (${forkCfg.maxExpansionsPerPhase}). Pass --force to override.`,
+    );
+  }
+
+  const totalDynamicPhases = Object.keys(dynamicMap).length;
+  if (totalDynamicPhases + addCount > forkCfg.maxDynamicPhases && !opts.force) {
+    throw new Error(
+      `Adding ${addCount} dynamic sub-phase(s) would reach ${totalDynamicPhases + addCount} total dynamic phases, exceeding maxDynamicPhases (${forkCfg.maxDynamicPhases}). Pass --force to override.`,
+    );
+  }
+
+  const currentTotal = Number(manifest.totalPhases) || 0;
+  const effectiveMaxPhases =
+    Number.isFinite(Number(manifest.maxPhases)) && Number(manifest.maxPhases) >= 1
+      ? Math.trunc(Number(manifest.maxPhases))
+      : forkCfg.maxPhases;
+  if (currentTotal + addCount > effectiveMaxPhases && !opts.force) {
+    throw new Error(
+      `Expanding totalPhases from ${currentTotal} by ${addCount} (${currentTotal + addCount}) exceeds maxPhases (${effectiveMaxPhases}). Pass --force to override.`,
+    );
+  }
+
+  const now = isoNow(opts.now);
+  const reason = typeof opts.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : null;
+  const highestSpawned = phases.reduce((max, p) => Math.max(max, Number(p.phase) || 0), 0);
+  const allocatedPhases = [];
+  let candidate = highestSpawned + 1;
+  while (allocatedPhases.length < addCount) {
+    if (!dynamicMap[String(candidate)]) {
+      dynamicMap[String(candidate)] = {
+        depth: 1,
+        dynamic: true,
+        expandedByPhase: callerPhaseNum,
+        reason,
+        at: now,
+      };
+      allocatedPhases.push(candidate);
+    }
+    candidate += 1;
+  }
+
+  const expansions = Array.isArray(manifest.expansions) ? [...manifest.expansions] : [];
+  const expansionRecord = {
+    at: now,
+    byPhase: callerPhaseNum,
+    bySessionId: cfg.currentConversationId || callerEntry?.sessionId || null,
+    added: addCount,
+    allocatedPhases,
+    previousTotalPhases: currentTotal,
+    newTotalPhases: currentTotal + addCount,
+    reason,
+    forced: Boolean(opts.force),
+  };
+  expansions.push(expansionRecord);
+
+  manifest.totalPhases = currentTotal + addCount;
+  if (opts.force && manifest.totalPhases > effectiveMaxPhases) {
+    manifest.maxPhases = manifest.totalPhases;
+  }
+  manifest.dynamicPhaseMap = dynamicMap;
+  manifest.expansions = expansions;
+  manifest.updatedAt = now;
+
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const existingHandoff = fs.existsSync(paths.handoffPath)
+    ? fs.readFileSync(paths.handoffPath, 'utf8')
+    : buildStarterHandoff(manifest);
+  const handoffNote = [
+    '',
+    `### Dynamic Expansion (+${addCount} -> ${manifest.totalPhases} total phases, ${now})`,
+    `- **Expanded By:** Phase ${callerPhaseNum}`,
+    `- **Dynamic Slots (depth=1, non-recursive):** Phases ${allocatedPhases.join(', ')}`,
+    reason ? `- **Reason:** ${reason}` : null,
+    '',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+  writeTextAtomic(paths.handoffPath, `${existingHandoff.trimEnd()}\n${handoffNote}`);
+
+  const lines = [
+    `Expanded forkestration group: ${groupId}`,
+    `Expanded By:   Phase ${callerPhaseNum}`,
+    `Added:         +${addCount} dynamic sub-phase(s) (slots: ${allocatedPhases.join(', ')}; depth=1, non-recursive)`,
+    `Total Phases:  ${currentTotal} -> ${manifest.totalPhases} (dynamic: ${Object.keys(dynamicMap).length}/${forkCfg.maxDynamicPhases}, max: ${manifest.maxPhases || effectiveMaxPhases})`,
+  ];
+  if (reason) lines.push(`Reason:        ${reason}`);
+
+  const result = {
+    ok: true,
+    groupId,
+    expandedByPhase: callerPhaseNum,
+    added: addCount,
+    allocatedPhases,
+    previousTotalPhases: currentTotal,
+    totalPhases: manifest.totalPhases,
+    dynamicPhasesCount: Object.keys(dynamicMap).length,
+    reason,
+    expansion: expansionRecord,
+    paths,
+    manifest,
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
 async function handleStatus(opts) {
   const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
   const cfg = resolveServiceConfig(opts);
@@ -794,21 +1302,29 @@ async function handleStatus(opts) {
     const live = p.sessionId && liveStates[p.sessionId] ? ` [${liveStates[p.sessionId]}]` : '';
     const link = p.sessionId ? `conversation://${p.sessionId}` : '(local)';
     const sha = p.commitSha ? ` @${p.commitSha}` : '';
-    return `  ${padPhase(p.phase)}  ${String(p.status || 'unknown').padEnd(10)}${live}  ${p.title || ''}${sha}\n      ${link}`;
+    const dyn = p.dynamic || Number(p.depth) >= 1 ? ` [depth=1 from P${p.expandedByPhase ?? '?'}]` : '';
+    const sum = p.summary ? `\n      Summary: ${p.summary}` : '';
+    return `  ${padPhase(p.phase)}  ${String(p.status || 'unknown').padEnd(10)}${live}${dyn}  ${p.title || ''}${sha}\n      ${link}${sum}`;
   });
 
+  const execCount = getExecutionPhases(manifest).length;
+  const snapshot = computeWatchSnapshot(manifest, liveStates);
   const text = [
     `Forkestration: ${groupId} [${manifest.status}]`,
     `Title:         ${manifest.title}`,
-    `Phases:        ${(manifest.phases || []).length} recorded / ${manifest.totalPhases} planned (gateMode: ${manifest.gateMode})`,
+    `Phases:        ${execCount}/${manifest.totalPhases} execution phases (${(manifest.phases || []).length} total incl. origin; gateMode: ${manifest.gateMode})`,
     `Spec:          ${paths.specPath}`,
     `Handoff:       ${paths.handoffPath}`,
+    ...(manifest.pauseReason ? [`Pause Reason:  ${manifest.pauseReason}${manifest.pauseHard ? ' (hard)' : ''}`] : []),
+    ...(manifest.abortReason ? [`Abort Reason:  ${manifest.abortReason}`] : []),
+    ...(snapshot.pendingSteeringCount ? [`Steering:      ${snapshot.pendingSteeringCount} pending`] : []),
+    ...(snapshot.missedSteering.length ? [`Missed Steer:  ${snapshot.missedSteering.length}`] : []),
     '',
     'Sessions:',
     ...(rows.length ? rows : ['  (none)']),
   ].join('\n');
 
-  const result = { ok: true, groupId, paths, manifest, liveStates };
+  const result = { ok: true, groupId, paths, manifest, liveStates, snapshot };
   emitOutput(opts, text, result);
   return result;
 }
@@ -938,13 +1454,15 @@ async function handleClose(opts) {
     -1,
   );
 
+  const compactSummary = normalizeSummary(opts.summary, forkCfg.maxSummaryChars);
   for (const p of closingPhases) {
     p.status = 'completed';
     p.completedAt = p.completedAt || now;
     if (commitSha && (Number(p.phase) === highestClosingPhase || !p.commitSha)) {
       p.commitSha = commitSha;
     }
-    if (opts.summary && !p.summary) p.summary = opts.summary;
+    if (compactSummary && !p.summary) p.summary = compactSummary;
+    expireMissedSteering(manifest, p.phase, now);
     writeJsonAtomic(
       sessionLedgerPath(paths.sessionsDir, p.phase, p.sessionId || `phase-${p.phase}`),
       p,
@@ -954,7 +1472,8 @@ async function handleClose(opts) {
   manifest.status = 'completed';
   manifest.completedAt = now;
   manifest.updatedAt = now;
-  if (opts.summary) manifest.summary = opts.summary;
+  if (compactSummary) manifest.summary = compactSummary;
+  await syncOriginTitle(manifest, opts, { forkCfg });
   writeJsonAtomic(paths.manifestPath, manifest);
 
   const shouldArchive = opts.archive === true || (opts.archive !== false && forkCfg.autoArchiveOnClose);
@@ -981,7 +1500,15 @@ async function handleClose(opts) {
           } catch {}
         }
         if (shouldStamp) {
-          const base = String(conv?.annotations?.title || conv?.state?.summary || p.title || manifest.title || '').trim();
+          const isOrigin = Number(p.phase) === 0 || (manifest.originSessionId && p.sessionId === manifest.originSessionId);
+          const base = String(
+            (isOrigin && manifest.originStatusTitle) ||
+              conv?.annotations?.title ||
+              conv?.state?.summary ||
+              p.title ||
+              manifest.title ||
+              '',
+          ).trim();
           const stampedTitle = formatStampedTitle(base, {
             createTime: conv?.metadata?.createTime || p.startedAt || manifest.createdAt,
             updateTime: conv?.state?.updateTime || p.completedAt || now,
@@ -1069,6 +1596,358 @@ async function handlePrune(opts) {
   return result;
 }
 
+async function handleReport(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  const statusVal = String(opts.status || '').trim().toLowerCase();
+  if (!statusVal || !VALID_REPORT_STATUSES.has(statusVal)) {
+    throw new Error(
+      `fork report requires --status <${[...VALID_REPORT_STATUSES].join('|')}>.`,
+    );
+  }
+
+  const phases = Array.isArray(manifest.phases) ? manifest.phases : [];
+  let target = null;
+  if (opts.phase !== undefined && opts.phase !== '') {
+    const pNum = Math.trunc(Number(opts.phase));
+    if (!Number.isFinite(pNum) || pNum < 0) throw new Error(`Invalid --phase "${opts.phase}".`);
+    target = phases.find((p) => Number(p.phase) === pNum) || null;
+  } else if (cfg.currentConversationId) {
+    target = phases.find((p) => p.sessionId === cfg.currentConversationId) || null;
+  }
+  if (!target) {
+    const execPhases = getExecutionPhases(manifest);
+    target = execPhases.length ? execPhases[execPhases.length - 1] : phases[phases.length - 1] || null;
+  }
+  if (!target) {
+    throw new Error(`No phase found to report status for group "${groupId}".`);
+  }
+
+  const now = isoNow(opts.now);
+  const compactSummary = normalizeSummary(opts.summary, forkCfg.maxSummaryChars);
+  target.status = statusVal;
+  if (compactSummary) target.summary = compactSummary;
+  if (opts.outcome) target.outcome = String(opts.outcome).trim();
+  if (opts.commit) target.commitSha = String(opts.commit).trim();
+  target.reportedAt = now;
+  if (statusVal === 'completed') {
+    target.completedAt = target.completedAt || now;
+    expireMissedSteering(manifest, target.phase, now);
+  }
+  manifest.updatedAt = now;
+
+  writeJsonAtomic(
+    sessionLedgerPath(paths.sessionsDir, target.phase, target.sessionId || `phase-${target.phase}`),
+    target,
+  );
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const lines = [
+    `Reported Phase ${target.phase}/${manifest.totalPhases} -> ${statusVal} (${groupId})`,
+    ...(compactSummary ? [`Summary: ${compactSummary}`] : []),
+  ];
+  const result = { ok: true, groupId, phase: target.phase, status: statusVal, summary: target.summary, paths, manifest };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
+async function handlePause(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  if (manifest.status === 'completed' || manifest.status === 'aborted') {
+    throw new Error(`Cannot pause group "${groupId}": status is already ${manifest.status}.`);
+  }
+
+  const now = isoNow(opts.now);
+  manifest.status = 'paused';
+  manifest.pauseHard = Boolean(opts.hard);
+  manifest.pauseReason = opts.reason ? String(opts.reason).trim() : null;
+  manifest.pausedAt = now;
+  manifest.updatedAt = now;
+
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const lines = [
+    `Paused forkestration group: ${groupId}${manifest.pauseHard ? ' (hard — active phase mutating tools blocked)' : ' (soft — blocks spawning next phase)'}`,
+    ...(manifest.pauseReason ? [`Reason: ${manifest.pauseReason}`] : []),
+  ];
+  const result = {
+    ok: true,
+    groupId,
+    status: manifest.status,
+    hard: manifest.pauseHard,
+    reason: manifest.pauseReason,
+    paths,
+    manifest,
+  };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
+async function handleResume(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  if (manifest.status !== 'paused' && !opts.force) {
+    throw new Error(`Group "${groupId}" is ${manifest.status}, not paused. Pass --force to override.`);
+  }
+
+  const now = isoNow(opts.now);
+  manifest.status = 'active';
+  manifest.pauseHard = false;
+  manifest.pauseReason = null;
+  manifest.resumedAt = now;
+  manifest.updatedAt = now;
+
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const result = { ok: true, groupId, status: manifest.status, paths, manifest };
+  emitOutput(opts, `Resumed forkestration group: ${groupId}`, result);
+  return result;
+}
+
+async function handleAbort(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  const now = isoNow(opts.now);
+  manifest.status = 'aborted';
+  manifest.abortReason = opts.reason ? String(opts.reason).trim() : null;
+  manifest.completedAt = now;
+  manifest.updatedAt = now;
+
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const lines = [
+    `Aborted forkestration group: ${groupId}`,
+    ...(manifest.abortReason ? [`Reason: ${manifest.abortReason}`] : []),
+  ];
+  const result = { ok: true, groupId, status: manifest.status, reason: manifest.abortReason, paths, manifest };
+  emitOutput(opts, lines.join('\n'), result);
+  return result;
+}
+
+async function handleGate(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  const nextGate = String(opts.gateMode || '').trim().toLowerCase();
+  if (nextGate !== 'auto' && nextGate !== 'gated') {
+    throw new Error('fork gate requires a gate mode: "auto" or "gated".');
+  }
+
+  const prevGate = manifest.gateMode || 'auto';
+  manifest.gateMode = nextGate;
+  manifest.updatedAt = isoNow(opts.now);
+
+  await syncOriginTitle(manifest, opts, { forkCfg });
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const result = { ok: true, groupId, previousGateMode: prevGate, gateMode: nextGate, paths, manifest };
+  emitOutput(opts, `Updated gateMode for ${groupId}: ${prevGate} -> ${nextGate}`, result);
+  return result;
+}
+
+async function handleSteer(opts) {
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+  const { groupId, manifest, paths } = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+
+  if (manifest.status === 'completed' || manifest.status === 'aborted') {
+    throw new Error(`Cannot steer group "${groupId}": status is ${manifest.status}.`);
+  }
+
+  const noteText = readOptionalText(opts.note, opts.noteFile, 'note').trim();
+  if (!noteText) {
+    throw new Error('fork steer requires --note "<directive>" or --note-file <path>.');
+  }
+
+  const execPhases = getExecutionPhases(manifest);
+  const highestExec = execPhases.reduce((m, p) => Math.max(m, Number(p.phase) || 0), 0);
+  const activeExec = [...execPhases].reverse().find((p) => p.status !== 'completed') || null;
+
+  let targetPhase;
+  const rawPhase = opts.phase === undefined || opts.phase === null ? '' : String(opts.phase).trim().toLowerCase();
+  if (!rawPhase) {
+    targetPhase = activeExec ? Number(activeExec.phase) : highestExec + 1;
+  } else if (rawPhase === 'all') {
+    targetPhase = 'all';
+  } else if (rawPhase === 'next') {
+    targetPhase = highestExec + 1;
+  } else {
+    const parsed = Number(rawPhase);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+      throw new Error(`Invalid --phase "${opts.phase}". Use a positive integer, "next", or "all".`);
+    }
+    targetPhase = parsed;
+  }
+
+  if (targetPhase !== 'all') {
+    const existing = execPhases.find((p) => Number(p.phase) === targetPhase);
+    if (existing && existing.status === 'completed' && !opts.force) {
+      throw new Error(
+        `Phase ${targetPhase} is already completed. Target a running/upcoming phase (e.g. --phase ${highestExec + 1} or --phase all) or pass --force.`,
+      );
+    }
+  }
+
+  const now = isoNow(opts.now);
+  const steering = Array.isArray(manifest.steering) ? [...manifest.steering] : [];
+  const nextSeq = steering.reduce((max, s) => Math.max(max, Number(s?.seq) || 0), 0) + 1;
+  const entry = {
+    seq: nextSeq,
+    targetPhase,
+    note: noteText,
+    createdAt: now,
+    deliveredTo: {},
+    expiredAt: null,
+  };
+  steering.push(entry);
+  manifest.steering = steering;
+  manifest.updatedAt = now;
+  writeJsonAtomic(paths.manifestPath, manifest);
+
+  const targetLabel = targetPhase === 'all' ? 'all remaining phases' : `Phase ${targetPhase}`;
+  const result = { ok: true, groupId, steering: entry, paths, manifest };
+  emitOutput(opts, `Queued steering #${nextSeq} for ${groupId} (${targetLabel}): ${noteText}`, result);
+  return result;
+}
+
+async function fetchLiveStates(manifest, opts) {
+  const liveStates = {};
+  if (!opts.live || !hasLiveService(opts) || opts.noService) return liveStates;
+  for (const p of manifest.phases || []) {
+    if (!p.sessionId || Number(p.phase) === 0) continue;
+    if (p.status === 'completed') continue;
+    try {
+      const res = await callConversationService('GetConversation', { conversationId: p.sessionId }, opts);
+      const conv = res.conversation || res;
+      liveStates[p.sessionId] = conv.state?.runState || null;
+    } catch {
+      liveStates[p.sessionId] = null;
+    }
+  }
+  return liveStates;
+}
+
+async function handleWatch(opts) {
+  const forkCfg = getForkestratorConfig({ configPath: opts.configPath });
+  const baseDir = getForkestratorDir({ baseDir: opts.baseDir, configPath: opts.configPath });
+  const cfg = resolveServiceConfig(opts);
+
+  const resolvedInitial = resolveGroupRecord(
+    baseDir,
+    opts.groupId || opts.group || '',
+    cfg.currentConversationId,
+  );
+  const { groupId, paths } = resolvedInitial;
+
+  const intervalSec = opts.interval !== undefined && opts.interval !== ''
+    ? Math.max(1, Number(opts.interval) || forkCfg.watchIntervalSeconds)
+    : forkCfg.watchIntervalSeconds;
+  const timeoutMs = opts.timeout !== undefined && opts.timeout !== ''
+    ? (/^\d+$/.test(String(opts.timeout).trim())
+        ? Number(opts.timeout) * 60_000
+        : parseDurationMs(opts.timeout))
+    : forkCfg.watchTimeoutMinutes * 60_000;
+
+  const sinceCursor = String(opts.since || '').trim();
+  const sleepImpl =
+    typeof opts.sleepImpl === 'function'
+      ? opts.sleepImpl
+      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nowMsImpl = typeof opts.nowMsImpl === 'function' ? opts.nowMsImpl : () => Date.now();
+  const startMs = nowMsImpl();
+
+  let polls = 0;
+  let manifest = resolvedInitial.manifest;
+  let liveStates = {};
+  let snapshot = null;
+  let timedOut = false;
+
+  while (true) {
+    polls += 1;
+    manifest = readJsonSafe(paths.manifestPath) || manifest;
+    liveStates = await fetchLiveStates(manifest, opts);
+    snapshot = computeWatchSnapshot(manifest, liveStates);
+
+    const changed = !sinceCursor || snapshot.cursor !== sinceCursor;
+    if (opts.once || changed || snapshot.done) {
+      break;
+    }
+
+    const elapsed = nowMsImpl() - startMs;
+    if (elapsed >= timeoutMs) {
+      timedOut = true;
+      break;
+    }
+
+    const remaining = Math.max(0, timeoutMs - elapsed);
+    await sleepImpl(Math.min(intervalSec * 1000, remaining));
+  }
+
+  const originTitleUpdated = await syncOriginTitle(manifest, opts, { forkCfg, liveStates });
+  if (originTitleUpdated) {
+    writeJsonAtomic(paths.manifestPath, manifest);
+  }
+
+  const text = timedOut
+    ? `[watch timeout after ${polls} poll(s)]\n${formatPhaseIndexMarkdown(snapshot, manifest)}`
+    : formatPhaseIndexMarkdown(snapshot, manifest);
+
+  const result = {
+    ok: true,
+    groupId,
+    polls,
+    timedOut,
+    changed: !sinceCursor || snapshot.cursor !== sinceCursor,
+    ...snapshot,
+    paths,
+  };
+  emitOutput(opts, text, result);
+  return result;
+}
+
 /**
  * Lightweight, synchronous hook helper called from session-guard PreInvocation.
  * Flips a spawned phase matching `conversationId` to `running` on first turn.
@@ -1116,7 +1995,7 @@ export function parseForkArgs(argv = []) {
   const rest = args.slice(1);
   if (!VALID_SUBACTIONS.has(subaction)) {
     throw new Error(
-      `Unknown fork subcommand "${args[0]}". Expected one of: init, next, status, list, search, close, prune.`,
+      `Unknown fork subcommand "${args[0]}". Expected one of: init, next, expand, watch, report, pause, resume, abort, gate, steer, status, list, search, close, prune.`,
     );
   }
   if (rest.includes('-h') || rest.includes('--help')) {
@@ -1140,6 +2019,16 @@ export function parseForkArgs(argv = []) {
     '--subtitle': (v) => { opts.subtitle = v; },
     '--phases': (v) => { opts.phases = v; },
     '--phase': (v) => { opts.phase = v; },
+    '--add': (v) => { opts.add = v; },
+    '--subphases': (v) => { opts.add = v; },
+    '--reason': (v) => { opts.reason = v; },
+    '--from-phase': (v) => { opts.fromPhase = v; },
+    '--note': (v) => { opts.note = v; },
+    '--note-file': (v) => { opts.noteFile = v; },
+    '--outcome': (v) => { opts.outcome = v; },
+    '--since': (v) => { opts.since = v; },
+    '--interval': (v) => { opts.interval = v; },
+    '--timeout': (v) => { opts.timeout = v; },
     '--group': (v) => { opts.group = v; },
     '--project': (v) => { opts.projectId = v; },
     '--gate': (v) => { opts.gateMode = v; },
@@ -1184,6 +2073,9 @@ export function parseForkArgs(argv = []) {
     '--all': () => { opts.all = true; },
     '--require-clean-git': () => { opts.requireCleanGit = true; },
     '--no-service': () => { opts.noService = true; },
+    '--hard': () => { opts.hard = true; },
+    '--once': () => { opts.once = true; },
+    '--watch': () => { opts.watch = true; },
   };
 
   const positionals = [];
@@ -1228,6 +2120,15 @@ export function parseForkArgs(argv = []) {
 
   if (subaction === 'search') {
     opts.query = positionals.join(' ');
+  } else if (subaction === 'gate') {
+    if (positionals.length === 1 && ['auto', 'gated'].includes(positionals[0].toLowerCase())) {
+      opts.gateMode = positionals[0].toLowerCase();
+    } else if (positionals.length >= 2) {
+      opts.groupId = positionals[0];
+      opts.gateMode = positionals[1].toLowerCase();
+    } else if (positionals.length === 1) {
+      opts.groupId = positionals[0];
+    }
   } else if (positionals.length) {
     opts.groupId = positionals[0];
   }
@@ -1243,6 +2144,14 @@ export async function runFork(opts = {}) {
   const sub = opts.subaction;
   if (sub === 'init') return handleInit(opts);
   if (sub === 'next' || sub === 'spawn') return handleNext(opts);
+  if (sub === 'expand') return handleExpand(opts);
+  if (sub === 'watch') return handleWatch(opts);
+  if (sub === 'report') return handleReport(opts);
+  if (sub === 'pause') return handlePause(opts);
+  if (sub === 'resume') return handleResume(opts);
+  if (sub === 'abort') return handleAbort(opts);
+  if (sub === 'gate') return handleGate(opts);
+  if (sub === 'steer') return handleSteer(opts);
   if (sub === 'status') return handleStatus(opts);
   if (sub === 'list') return handleList(opts);
   if (sub === 'search') return handleSearch(opts);
@@ -1262,7 +2171,17 @@ Subcommands:
                       (--title, --phases, --group, --project, --gate <auto|gated>, --worktree, --branch, --verify)
   next [groupId]      Atomically update handoff + snapshot + spawn next phase conversation
                       (--phase, --subtitle, --model, --thinking, --gate, --summary, --discoveries, --prompt/--prompt-file, --dry-run, --force)
-  status [groupId]    Show ordered phase ledger, commits, links, and artifact paths (--live)
+  expand [groupId]    Insert bounded, non-recursive dynamic sub-phases (depth=1) from a static phase
+                      (--add <N>|--subphases <N>, --reason "<text>", --from-phase <k>, --force)
+  watch [groupId]     Poll manifest (+ optional --live runState) and exit on transition with compact Phase Index
+                      (--since <cursor>, --interval <sec>, --timeout <dur>, --live, --once)
+  report [groupId]    Report phase status/blocker into manifest.json (--status <running|waiting|blocked|failed|completed>, --summary, --phase)
+  pause [groupId]     Pause chain progression (--reason "<text>", --hard to also block active phase mutating tools)
+  resume [groupId]    Resume a paused forkestration group
+  abort [groupId]     Abort a forkestration group (--reason "<text>")
+  gate [groupId] <m>  Switch gateMode mid-flight ("auto" | "gated")
+  steer [groupId]     Queue a targeted steering directive (--note "<text>"|--note-file, --phase <N|next|all>)
+  status [groupId]    Show ordered phase ledger, summaries, commits, links, and artifact paths (--live)
   list                List forkestration groups (--status <active|completed|all>, --limit)
   search <query>      Search manifests and artifacts across all saved forkestration groups
   close [groupId]     Mark group completed and preserve artifacts (--commit, --summary, --stamp [mode]|--no-stamp, --archive|--no-archive)
@@ -1276,7 +2195,7 @@ Common Options:
 
 export const FORK_SUBCOMMAND = {
   name: 'fork',
-  summary: 'Forkestrator: deterministic multi-phase conversation chaining (init, next, status, list, search, close, prune)',
+  summary: 'Forkestrator: deterministic multi-phase conversation chaining (init, next, expand, status, list, search, close, prune)',
   parseArgs: parseForkArgs,
   run: runFork,
   printHelp: () => printForkHelp(),

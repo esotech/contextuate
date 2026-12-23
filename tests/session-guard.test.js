@@ -1179,3 +1179,107 @@ test('PreToolUse emptySessionGuard blocks spawning blank conversations without a
     fx.cleanup();
   }
 });
+
+test('PreInvocation delivers phase-targeted steering once (including mid-turn) and PreToolUse enforces hard pause/abort', () => {
+  const fx = makeFixture();
+  try {
+    const forkDir = path.join(fx.root, 'forkestrator');
+    const groupDir = path.join(forkDir, 'steer-guard-1');
+    fs.mkdirSync(groupDir, { recursive: true });
+    const originId = '00000000-0000-4000-8000-000000000900';
+    const p1Id = '00000000-0000-4000-8000-000000000901';
+    const p2Id = '00000000-0000-4000-8000-000000000902';
+    const manifestPath = path.join(groupDir, 'manifest.json');
+
+    const manifest = {
+      version: 1,
+      groupId: 'steer-guard-1',
+      title: 'Steer Guard Test',
+      originSessionId: originId,
+      gateMode: 'auto',
+      totalPhases: 2,
+      status: 'active',
+      phases: [
+        { phase: 0, sessionId: originId, status: 'completed' },
+        { phase: 1, sessionId: p1Id, status: 'running' },
+        { phase: 2, sessionId: p2Id, status: 'running' },
+      ],
+      steering: [
+        { seq: 1, targetPhase: 1, note: 'Phase 1 only note', createdAt: '2026-12-22T00:00:00.000Z', deliveredTo: {}, expiredAt: null },
+        { seq: 2, targetPhase: 2, note: 'Phase 2 only note', createdAt: '2026-12-22T00:00:00.000Z', deliveredTo: {}, expiredAt: null },
+      ],
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+    // Mid-turn invocationNum=2 on Phase 1 receives ONLY Phase 1 note
+    const p1Steer = evaluate(
+      {
+        conversationId: p1Id,
+        invocationNum: 2,
+        lastUserInput: 'working...',
+      },
+      { statePath: fx.statePath, configPath: fx.configPath, forkestratorDir: forkDir, now: 1_700_000_000 }
+    );
+    assert.ok(Array.isArray(p1Steer.injectSteps) && p1Steer.injectSteps.length === 1);
+    const msg = p1Steer.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msg, /Phase 1 only note/);
+    assert.doesNotMatch(msg, /Phase 2 only note/);
+
+    // Subsequent mid-turn invocation on Phase 1 does NOT re-deliver
+    const p1Again = evaluate(
+      {
+        conversationId: p1Id,
+        invocationNum: 3,
+        lastUserInput: 'working...',
+      },
+      { statePath: fx.statePath, configPath: fx.configPath, forkestratorDir: forkDir, now: 1_700_000_010 }
+    );
+    assert.deepEqual(p1Again, {});
+
+    // Hard pause blocks mutating tools on execution Phase 1, but allows Origin Phase 0
+    const pausedManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    pausedManifest.status = 'paused';
+    pausedManifest.pauseHard = true;
+    pausedManifest.pauseReason = 'Review needed';
+    fs.writeFileSync(manifestPath, JSON.stringify(pausedManifest, null, 2));
+
+    const p1Blocked = evaluate(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: p1Id,
+        toolCall: { name: 'edit_file', args: { Path: '/tmp/foo.js' } },
+      },
+      { statePath: fx.statePath, configPath: fx.configPath, forkestratorDir: forkDir }
+    );
+    assert.equal(p1Blocked.decision, 'deny');
+    assert.match(p1Blocked.reason, /hard-paused/i);
+
+    const originAllowed = evaluate(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: originId,
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } },
+      },
+      { statePath: fx.statePath, configPath: fx.configPath, forkestratorDir: forkDir }
+    );
+    assert.equal(originAllowed.decision, 'allow');
+
+    // Aborted group blocks mutating tools on execution Phase 2
+    pausedManifest.status = 'aborted';
+    pausedManifest.abortReason = 'Cancelled';
+    fs.writeFileSync(manifestPath, JSON.stringify(pausedManifest, null, 2));
+
+    const p2Aborted = evaluate(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: p2Id,
+        toolCall: { name: 'write_file', args: { Path: '/tmp/bar.js' } },
+      },
+      { statePath: fx.statePath, configPath: fx.configPath, forkestratorDir: forkDir }
+    );
+    assert.equal(p2Aborted.decision, 'deny');
+    assert.match(p2Aborted.reason, /aborted/i);
+  } finally {
+    fx.cleanup();
+  }
+});

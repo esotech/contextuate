@@ -8,52 +8,44 @@ description: >
 
 # Gemini Forkestrator (`gemini-forkestrator`)
 
-Run sequential multi-phase rollouts across **fresh Antigravity conversations** so every phase starts with `0` stale history, preserves static KV-cache prefixes, and hands off a **living, reality-updated plan** instead of lossy chat compaction.
+Run sequential multi-phase rollouts across **fresh Antigravity conversations** so each phase starts with `0` stale history, preserves KV-cache prefixes, and hands off a **living plan** instead of lossy compaction.
 
-Each individual phase executes using `gemini-orchestrator`; `gemini-forkestrator` governs the **inter-phase chain** deterministically via `~/.contextuate/bin/ctxu8 agy fork`.
+Each phase runs with `gemini-orchestrator`; `gemini-forkestrator` governs the **inter-phase chain** via `~/.contextuate/bin/ctxu8 agy fork`.
 
-## 1. Storage Layout (Single Source of Truth)
+## 1. Storage Layout
 
-All state for a chain lives in `~/.contextuate/forkestrator/<groupId>/` (never inside Phase 0's per-conversation brain dir, which blocks peer `edit_file`):
+State lives in `~/.contextuate/forkestrator/<groupId>/` (never Phase 0's brain dir, which blocks peer `edit_file`):
 
-- `manifest.json` — Group metadata, `originSessionId`, `gateMode` (`auto` | `gated` Brief & Wait), phase ledger.
-- `artifacts/spec.md` — Static master architecture and phase breakdown (read on demand).
-- `artifacts/handoff.md` — Compact living handoff + active guardrails (always fits in 1 read).
-- `sessions/<NN>-<sessionId>.json` (+ `.handoff.md` snapshot at each transition).
+- `manifest.json` — Metadata, `originSessionId`, `gateMode` (`auto` | `gated` Brief & Wait), phase ledger, summaries, steering queue.
+- `artifacts/spec.md` — Static architecture & phase plan (read on demand).
+- `artifacts/handoff.md` — Compact living handoff + active guardrails (1 read).
+- `sessions/<NN>-<sessionId>.json` (+ `.handoff.md` snapshot per transition).
 
 ## 2. Lifecycle Protocol
 
-### Phase 0 (Origin — Plan & Initialize)
-1. Initialize the group:
+### Phase 0 (Origin — Plan, Spawn & Optional Control Center)
+1. Initialize on the current thread (becomes Phase 0; live title auto-updates `▶ P<k>` / `⏸ P<k>` / `✖ P<k>` / `✓`):
    ```bash
-   ~/.contextuate/bin/ctxu8 agy fork init --title "<Epic Title>" --phases <N> --worktree <path> --verify "<cmd>"
+   ~/.contextuate/bin/ctxu8 agy fork init --title "<Epic>" --phases <N> --worktree <path> --verify "<cmd>"
    ```
-2. Write static architecture to `artifacts/spec.md` and Phase 1 entry instructions to `artifacts/handoff.md`.
-3. Spawn Phase 1 atomically:
+2. Write `artifacts/spec.md` and Phase 1 instructions in `artifacts/handoff.md`, then spawn Phase 1:
    ```bash
-   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Phase 1 Scope>" [--model helium]
+   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Phase 1>" [--model helium]
    ```
+3. **Optional Control Center Watch:** Run `ctxu8 agy fork watch <groupId> --live --since <cursor>` in the background (`WaitMsBeforeAsync: 500`). It polls at 0 LLM tokens and wakes Origin only on transitions/stalls with a compact Phase Index (`[Phase k](conversation://<id>)`) + summaries. Re-arm until `done`.
 
 ### Phase $k$ (Execute → Mutate Plan → Atomic Baton Pass)
-1. **Entry:** Read `artifacts/handoff.md` first (`artifacts/spec.md` on demand). Verify git branch/HEAD and preconditions.
-2. **Execute:** Run Phase $k$ with `gemini-orchestrator` (solo default or bounded workers `<= 3`; in a worktree use `workspace: "inherit"` with disjoint files).
-3. **Phase 1 Smoke Gate:** Run a scoped integration smoke check in Phase 1 before scaling out Phases $2..N$.
-4. **Verify & Commit:** Run `contextuate debt-sweep --diff`, tests, and Diff Critic. **If failing, STOP and report** — never spawn Phase $k+1$ on broken state.
-5. **Update & Spawn Atomically:** Rewrite Phase $k+1$ in `artifacts/handoff.md` with newly discovered facts/guardrails, then run **`ctxu8 agy fork next`** as a **separate sequential step** (never in parallel with plan edits):
+1. **Entry:** Read `artifacts/handoff.md` first (`spec.md` on demand). Verify branch/HEAD.
+2. **Execute & Verify:** Run with `gemini-orchestrator` (`<= 3` workers; `workspace: "inherit"` in worktrees). Run Phase 1 smoke gate, `debt-sweep --diff`, tests, Diff Critic. **If blocked/failing, run `ctxu8 agy fork report <groupId> --status blocked --summary "<1-line>"` and STOP.**
+3. **Advance Atomically:** Update `artifacts/handoff.md`, then run `fork next` as a **separate sequential step** with a compact `--summary`:
    ```bash
-   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Next Scope>" --summary "<1-line done>" --discoveries "<guardrails>"
+   ~/.contextuate/bin/ctxu8 agy fork next <groupId> --subtitle "<Next>" --summary "<1-line>" --discoveries "<guardrails>"
    ```
-6. Link the spawned conversation (`[Phase k+1](conversation://<id>)`) in your final reply.
+4. **Final Phase (or Early Closeout):** Update `artifacts/handoff.md` and run `ctxu8 agy fork close <groupId> --summary "<outcome>"`.
 
-### Final Phase (Closeout & History)
-1. Update `artifacts/handoff.md` with final verification results.
-2. Close the group (marks `completed`, preserves history, optional `--archive`):
-   ```bash
-   ~/.contextuate/bin/ctxu8 agy fork close <groupId> --summary "<final outcome>"
-   ```
+## 3. Controls & Config
 
-## 3. Deterministic CLI Commands & Config
-
-- Inspect / search: `ctxu8 agy fork status [groupId] [--live]`, `ctxu8 agy fork list`, `ctxu8 agy fork search "<query>"`.
-- Cleanup: `ctxu8 agy fork prune --older-than 30d [--dry-run]` or `--group <id>`.
-- Defaults in `~/.contextuate/config.json` (`forkestrator.{defaultGateMode, maxPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, requireCleanGit}`). Pass `--model helium` (`gemini-helium-high`) for mechanical/test phases or `--model helium --thinking xhigh` for sweeps.
+- **Dynamic expand (`depth=1`, non-recursive):** `fork expand [groupId] --add <N> --reason "<why>"` (caps: `maxExpansionsPerPhase=4`, `maxDynamicPhases=6`, `maxPhases`).
+- **Control from Origin:** `fork steer [groupId] --phase <N|next|all> --note "<directive>"` (phase-targeted; never leaks to wrong phase), `fork pause [--hard]` / `resume` / `abort`, `fork gate <auto|gated>`.
+- **Inspect / prune:** `fork status [groupId] [--live]`, `fork list`, `fork search "<q>"`, `fork prune --older-than 30d | --group <id>`.
+- **Config (`~/.contextuate/config.json`):** `forkestrator.{defaultGateMode, maxPhases, maxExpansionsPerPhase, maxDynamicPhases, defaultModel, defaultThinking, snapshotHandoff, autoArchiveOnClose, stampTitlesOnClose, requireCleanGit, watchMode, watchIntervalSeconds, watchTimeoutMinutes, originTitleStatus, maxSummaryChars}`.
