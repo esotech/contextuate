@@ -50,6 +50,11 @@ export const DEFAULT_FORKESTRATOR_CONFIG = Object.freeze({
   autoArchiveOnClose: false,
   stampTitlesOnClose: false,
   requireCleanGit: false,
+  watchMode: 'off',
+  watchIntervalSeconds: 15,
+  watchTimeoutMinutes: 60,
+  originTitleStatus: true,
+  maxSummaryChars: 400,
 });
 
 export function getForkestratorDir(options = {}) {
@@ -81,6 +86,22 @@ export function getForkestratorConfig(options = {}) {
     Number.isFinite(maxDynamicPhasesRaw) && maxDynamicPhasesRaw >= 1
       ? Math.trunc(maxDynamicPhasesRaw)
       : DEFAULT_FORKESTRATOR_CONFIG.maxDynamicPhases;
+  const watchMode = user.watchMode === 'watch' ? 'watch' : DEFAULT_FORKESTRATOR_CONFIG.watchMode;
+  const watchIntervalRaw = Number(user.watchIntervalSeconds);
+  const watchIntervalSeconds =
+    Number.isFinite(watchIntervalRaw) && watchIntervalRaw >= 2
+      ? Math.trunc(watchIntervalRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.watchIntervalSeconds;
+  const watchTimeoutRaw = Number(user.watchTimeoutMinutes);
+  const watchTimeoutMinutes =
+    Number.isFinite(watchTimeoutRaw) && watchTimeoutRaw >= 1
+      ? Math.trunc(watchTimeoutRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.watchTimeoutMinutes;
+  const maxSummaryRaw = Number(user.maxSummaryChars);
+  const maxSummaryChars =
+    Number.isFinite(maxSummaryRaw) && maxSummaryRaw >= 80
+      ? Math.trunc(maxSummaryRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxSummaryChars;
   return {
     enabled: user.enabled !== false,
     defaultGateMode: gateMode,
@@ -99,6 +120,11 @@ export function getForkestratorConfig(options = {}) {
     autoArchiveOnClose: user.autoArchiveOnClose === true,
     stampTitlesOnClose: user.stampTitlesOnClose === true,
     requireCleanGit: user.requireCleanGit === true,
+    watchMode,
+    watchIntervalSeconds,
+    watchTimeoutMinutes,
+    originTitleStatus: user.originTitleStatus !== false,
+    maxSummaryChars,
   };
 }
 
@@ -345,6 +371,20 @@ export function ensureUserConfig(options = {}) {
       autoArchiveOnClose: prevFork.autoArchiveOnClose === true,
       stampTitlesOnClose: prevFork.stampTitlesOnClose === true,
       requireCleanGit: prevFork.requireCleanGit === true,
+      watchMode: prevFork.watchMode === 'watch' ? 'watch' : DEFAULT_FORKESTRATOR_CONFIG.watchMode,
+      watchIntervalSeconds:
+        Number.isFinite(Number(prevFork.watchIntervalSeconds)) && Number(prevFork.watchIntervalSeconds) >= 2
+          ? Math.trunc(Number(prevFork.watchIntervalSeconds))
+          : DEFAULT_FORKESTRATOR_CONFIG.watchIntervalSeconds,
+      watchTimeoutMinutes:
+        Number.isFinite(Number(prevFork.watchTimeoutMinutes)) && Number(prevFork.watchTimeoutMinutes) >= 1
+          ? Math.trunc(Number(prevFork.watchTimeoutMinutes))
+          : DEFAULT_FORKESTRATOR_CONFIG.watchTimeoutMinutes,
+      originTitleStatus: prevFork.originTitleStatus !== false,
+      maxSummaryChars:
+        Number.isFinite(Number(prevFork.maxSummaryChars)) && Number(prevFork.maxSummaryChars) >= 80
+          ? Math.trunc(Number(prevFork.maxSummaryChars))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxSummaryChars,
     },
   };
 
@@ -402,6 +442,11 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`autoArchiveOnClose\` (\`false\`) — Archive completed AGY phase conversations automatically on \`ctxu8 agy fork close\`.
   - \`stampTitlesOnClose\` (\`false\`) — Date-stamp completed AGY phase conversation titles automatically on \`ctxu8 agy fork close\`.
   - \`requireCleanGit\` (\`false\`) — Require clean \`git status\` before \`ctxu8 agy fork next\` spawns the next phase.
+  - \`watchMode\` (\`"off"\` | \`"watch"\`, default \`"off"\`) — Optional Control Center watcher mode on Phase 0 (\`ctxu8 agy fork watch\`).
+  - \`watchIntervalSeconds\` (\`15\`, min \`2\`) — Poll interval in seconds for \`ctxu8 agy fork watch\`.
+  - \`watchTimeoutMinutes\` (\`60\`, min \`1\`) — Safety timeout in minutes for a single \`ctxu8 agy fork watch\` invocation.
+  - \`originTitleStatus\` (\`true\`) — Keep Phase 0 (Origin) conversation title synced with live status badges (\`▶ P<k>\`, \`⏸ P<k>\`, \`✖ P<k>\`, \`⏹ P<k>\`, \`✓\`).
+  - \`maxSummaryChars\` (\`400\`, min \`80\`) — Compact character cap for per-phase summaries stored in \`manifest.json\`.
 `;
   try {
     fs.mkdirSync(path.dirname(readmePath), { recursive: true });
