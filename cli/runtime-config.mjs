@@ -42,12 +42,19 @@ export const DEFAULT_FORKESTRATOR_CONFIG = Object.freeze({
   enabled: true,
   defaultGateMode: 'auto',
   maxPhases: 12,
+  maxExpansionsPerPhase: 4,
+  maxDynamicPhases: 6,
   defaultModel: 'gemini-4-neon-medium',
   defaultThinking: 'medium',
   snapshotHandoff: true,
   autoArchiveOnClose: false,
   stampTitlesOnClose: false,
   requireCleanGit: false,
+  watchMode: 'off',
+  watchIntervalSeconds: 15,
+  watchTimeoutMinutes: 60,
+  originTitleStatus: true,
+  maxSummaryChars: 400,
 });
 
 export function getForkestratorDir(options = {}) {
@@ -69,10 +76,38 @@ export function getForkestratorConfig(options = {}) {
     Number.isFinite(maxPhasesRaw) && maxPhasesRaw >= 1
       ? Math.trunc(maxPhasesRaw)
       : DEFAULT_FORKESTRATOR_CONFIG.maxPhases;
+  const maxExpansionsPerPhaseRaw = Number(user.maxExpansionsPerPhase);
+  const maxExpansionsPerPhase =
+    Number.isFinite(maxExpansionsPerPhaseRaw) && maxExpansionsPerPhaseRaw >= 1
+      ? Math.trunc(maxExpansionsPerPhaseRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxExpansionsPerPhase;
+  const maxDynamicPhasesRaw = Number(user.maxDynamicPhases);
+  const maxDynamicPhases =
+    Number.isFinite(maxDynamicPhasesRaw) && maxDynamicPhasesRaw >= 1
+      ? Math.trunc(maxDynamicPhasesRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxDynamicPhases;
+  const watchMode = user.watchMode === 'watch' ? 'watch' : DEFAULT_FORKESTRATOR_CONFIG.watchMode;
+  const watchIntervalRaw = Number(user.watchIntervalSeconds);
+  const watchIntervalSeconds =
+    Number.isFinite(watchIntervalRaw) && watchIntervalRaw >= 2
+      ? Math.trunc(watchIntervalRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.watchIntervalSeconds;
+  const watchTimeoutRaw = Number(user.watchTimeoutMinutes);
+  const watchTimeoutMinutes =
+    Number.isFinite(watchTimeoutRaw) && watchTimeoutRaw >= 1
+      ? Math.trunc(watchTimeoutRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.watchTimeoutMinutes;
+  const maxSummaryRaw = Number(user.maxSummaryChars);
+  const maxSummaryChars =
+    Number.isFinite(maxSummaryRaw) && maxSummaryRaw >= 80
+      ? Math.trunc(maxSummaryRaw)
+      : DEFAULT_FORKESTRATOR_CONFIG.maxSummaryChars;
   return {
     enabled: user.enabled !== false,
     defaultGateMode: gateMode,
     maxPhases,
+    maxExpansionsPerPhase,
+    maxDynamicPhases,
     defaultModel:
       typeof user.defaultModel === 'string' && user.defaultModel.trim()
         ? user.defaultModel.trim()
@@ -85,6 +120,11 @@ export function getForkestratorConfig(options = {}) {
     autoArchiveOnClose: user.autoArchiveOnClose === true,
     stampTitlesOnClose: user.stampTitlesOnClose === true,
     requireCleanGit: user.requireCleanGit === true,
+    watchMode,
+    watchIntervalSeconds,
+    watchTimeoutMinutes,
+    originTitleStatus: user.originTitleStatus !== false,
+    maxSummaryChars,
   };
 }
 
@@ -318,10 +358,33 @@ export function ensureUserConfig(options = {}) {
         Number.isFinite(Number(prevFork.maxPhases)) && Number(prevFork.maxPhases) >= 1
           ? Math.trunc(Number(prevFork.maxPhases))
           : DEFAULT_FORKESTRATOR_CONFIG.maxPhases,
+      maxExpansionsPerPhase:
+        Number.isFinite(Number(prevFork.maxExpansionsPerPhase)) &&
+        Number(prevFork.maxExpansionsPerPhase) >= 1
+          ? Math.trunc(Number(prevFork.maxExpansionsPerPhase))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxExpansionsPerPhase,
+      maxDynamicPhases:
+        Number.isFinite(Number(prevFork.maxDynamicPhases)) && Number(prevFork.maxDynamicPhases) >= 1
+          ? Math.trunc(Number(prevFork.maxDynamicPhases))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxDynamicPhases,
       snapshotHandoff: prevFork.snapshotHandoff !== false,
       autoArchiveOnClose: prevFork.autoArchiveOnClose === true,
       stampTitlesOnClose: prevFork.stampTitlesOnClose === true,
       requireCleanGit: prevFork.requireCleanGit === true,
+      watchMode: prevFork.watchMode === 'watch' ? 'watch' : DEFAULT_FORKESTRATOR_CONFIG.watchMode,
+      watchIntervalSeconds:
+        Number.isFinite(Number(prevFork.watchIntervalSeconds)) && Number(prevFork.watchIntervalSeconds) >= 2
+          ? Math.trunc(Number(prevFork.watchIntervalSeconds))
+          : DEFAULT_FORKESTRATOR_CONFIG.watchIntervalSeconds,
+      watchTimeoutMinutes:
+        Number.isFinite(Number(prevFork.watchTimeoutMinutes)) && Number(prevFork.watchTimeoutMinutes) >= 1
+          ? Math.trunc(Number(prevFork.watchTimeoutMinutes))
+          : DEFAULT_FORKESTRATOR_CONFIG.watchTimeoutMinutes,
+      originTitleStatus: prevFork.originTitleStatus !== false,
+      maxSummaryChars:
+        Number.isFinite(Number(prevFork.maxSummaryChars)) && Number(prevFork.maxSummaryChars) >= 80
+          ? Math.trunc(Number(prevFork.maxSummaryChars))
+          : DEFAULT_FORKESTRATOR_CONFIG.maxSummaryChars,
     },
   };
 
@@ -372,11 +435,18 @@ Generated automatically by \`contextuate\`. Edit with \`contextuate config <show
   - \`enabled\` (\`true\`) — Enable \`ctxu8 agy fork\` phased orchestration and session-start status tracking.
   - \`defaultGateMode\` (\`"auto"\` | \`"gated"\`, default \`"auto"\`) — \`"auto"\` executes the next phase immediately; \`"gated"\` spawns a read-only Brief & Wait turn that summarizes \`handoff.md\` in chat and pauses for human approval before executing.
   - \`maxPhases\` (\`12\`) — Hard safety ceiling on phases per forkestration group.
+  - \`maxExpansionsPerPhase\` (\`4\`) — Maximum dynamic sub-phases a single static phase may insert via \`ctxu8 agy fork expand\`.
+  - \`maxDynamicPhases\` (\`6\`) — Maximum total dynamic sub-phases across a forkestration group.
   - \`defaultModel\` (\`"gemini-4-neon-medium"\`) / \`defaultThinking\` (\`"medium"\`) — Default model & thinking level for spawned phases.
   - \`snapshotHandoff\` (\`true\`) — Snapshot \`artifacts/handoff.md\` into \`sessions/<NN>-<id>.handoff.md\` at every phase transition.
   - \`autoArchiveOnClose\` (\`false\`) — Archive completed AGY phase conversations automatically on \`ctxu8 agy fork close\`.
   - \`stampTitlesOnClose\` (\`false\`) — Date-stamp completed AGY phase conversation titles automatically on \`ctxu8 agy fork close\`.
   - \`requireCleanGit\` (\`false\`) — Require clean \`git status\` before \`ctxu8 agy fork next\` spawns the next phase.
+  - \`watchMode\` (\`"off"\` | \`"watch"\`, default \`"off"\`) — Optional Control Center watcher mode on Phase 0 (\`ctxu8 agy fork watch\`).
+  - \`watchIntervalSeconds\` (\`15\`, min \`2\`) — Poll interval in seconds for \`ctxu8 agy fork watch\`.
+  - \`watchTimeoutMinutes\` (\`60\`, min \`1\`) — Safety timeout in minutes for a single \`ctxu8 agy fork watch\` invocation.
+  - \`originTitleStatus\` (\`true\`) — Keep Phase 0 (Origin) conversation title synced with live status badges (\`▶ P<k>\`, \`⏸ P<k>\`, \`✖ P<k>\`, \`⏹ P<k>\`, \`✓\`).
+  - \`maxSummaryChars\` (\`400\`, min \`80\`) — Compact character cap for per-phase summaries stored in \`manifest.json\`.
 `;
   try {
     fs.mkdirSync(path.dirname(readmePath), { recursive: true });

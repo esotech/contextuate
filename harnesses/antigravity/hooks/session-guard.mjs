@@ -648,7 +648,7 @@ function resolveForkestratorBaseDir(options = {}) {
   return path.join(os.homedir(), '.contextuate', 'forkestrator');
 }
 
-function findActiveForkestratorPhase(convId, baseDir, preferredGroups = null) {
+function findActiveForkestratorPhase(convId, baseDir, preferredGroups = null, { includePausedOrAborted = false } = {}) {
   const id = String(convId || '').trim();
   if (!id || id === 'ephemeral' || !baseDir || !fs.existsSync(baseDir)) return null;
 
@@ -686,12 +686,77 @@ function findActiveForkestratorPhase(convId, baseDir, preferredGroups = null) {
     } catch {
       continue;
     }
-    if (!manifest || manifest.status !== 'active' || !Array.isArray(manifest.phases)) continue;
+    if (!manifest || !Array.isArray(manifest.phases)) continue;
+    const statusAllowed =
+      manifest.status === 'active' ||
+      (includePausedOrAborted && (manifest.status === 'paused' || manifest.status === 'aborted'));
+    if (!statusAllowed) continue;
     const phase = manifest.phases.find((p) => p && p.sessionId === id);
     if (!phase) continue;
     return { groupId: manifest.groupId, groupDir, manifestPath, manifest, phase };
   }
   return null;
+}
+
+function consumeForkestratorSteering(convId, nowTs, options = {}) {
+  try {
+    if (options.enabled === false) return null;
+    const id = String(convId || '').trim();
+    if (!id || id === 'ephemeral') return null;
+    const baseDir = resolveForkestratorBaseDir(options);
+    const found = findActiveForkestratorPhase(id, baseDir);
+    if (!found || Number(found.phase.phase) < 1) return null;
+    const list = Array.isArray(found.manifest.steering) ? found.manifest.steering : [];
+    if (!list.length) return null;
+
+    const phaseKey = String(found.phase.phase);
+    const pending = list.filter((entry) => {
+      if (!entry || entry.expiredAt) return false;
+      const delivered = entry.deliveredTo && typeof entry.deliveredTo === 'object' ? entry.deliveredTo : {};
+      if (delivered[phaseKey]) return false;
+      return entry.targetPhase === 'all' || Number(entry.targetPhase) === Number(found.phase.phase);
+    });
+    if (!pending.length) return null;
+
+    const nowIso = new Date(nowTs * 1000).toISOString();
+    for (const entry of pending) {
+      if (!entry.deliveredTo || typeof entry.deliveredTo !== 'object') entry.deliveredTo = {};
+      entry.deliveredTo[phaseKey] = nowIso;
+    }
+    found.manifest.updatedAt = nowIso;
+    const tmpPath = `${found.manifestPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(found.manifest, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmpPath, found.manifestPath);
+
+    return {
+      groupId: found.groupId,
+      phase: Number(found.phase.phase),
+      totalPhases: found.manifest.totalPhases,
+      notes: pending.map((e) => ({ seq: e.seq, targetPhase: e.targetPhase, note: e.note })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildSteeringInjectStep(steering) {
+  const total = steering.totalPhases ? `/${steering.totalPhases}` : '';
+  const body = steering.notes
+    .map((n) => `- (#${n.seq}${n.targetPhase === 'all' ? ', all phases' : `, Phase ${n.targetPhase}`}) ${n.note}`)
+    .join('\n');
+  const msg =
+    `[Forkestrator Steering Directive — group=${steering.groupId} phase=${steering.phase}${total}]\n\n` +
+    `New steering directive(s) from the Origin control center targeting this phase:\n${body}\n\n` +
+    `Apply these directives immediately to your current work before proceeding or spawning the next phase.`;
+  return {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: msg,
+        },
+      },
+    ],
+  };
 }
 
 function detectEmptyConversationCommand(cmdStr) {
@@ -768,8 +833,30 @@ function evaluatePreToolUse(payload, cfg = {}, options = {}) {
       configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
       forkestratorDir: options.forkestratorDir,
     });
-    const found = findActiveForkestratorPhase(convId, baseDir);
-    if (found && found.phase.status === 'gated') {
+    const found = findActiveForkestratorPhase(convId, baseDir, null, { includePausedOrAborted: true });
+    if (found && Number(found.phase.phase) >= 1) {
+      if (found.manifest.status === 'aborted') {
+        const reasonText = found.manifest.abortReason ? ` (${found.manifest.abortReason})` : '';
+        return {
+          decision: 'deny',
+          reason:
+            `Forkestrator control halt (Phase ${found.phase.phase} of "${found.groupId}"): ` +
+            `This forkestration group was aborted from Origin${reasonText}. ` +
+            `Stop mutating work and summarize your current state to the user.`,
+        };
+      }
+      if (found.manifest.status === 'paused' && found.manifest.pauseHard) {
+        const reasonText = found.manifest.pauseReason ? ` (${found.manifest.pauseReason})` : '';
+        return {
+          decision: 'deny',
+          reason:
+            `Forkestrator hard pause (Phase ${found.phase.phase} of "${found.groupId}"): ` +
+            `This forkestration group was hard-paused from Origin${reasonText}. ` +
+            `Stop mutating work until Origin runs "ctxu8 agy fork resume ${found.groupId}".`,
+        };
+      }
+    }
+    if (found && found.manifest.status === 'active' && found.phase.status === 'gated') {
       const total = found.manifest.totalPhases ? `/${found.manifest.totalPhases}` : '';
       return {
         decision: 'deny',
@@ -964,6 +1051,15 @@ export function evaluate(payload, options = {}) {
     }
   }
   if (isMidTurnLoop && !forkCmd.matched) {
+    if (payload.conversationId && cfg.forkestratorEnabled !== false) {
+      const midNowTs = options.now === undefined || options.now === null ? Date.now() / 1000 : Number(options.now);
+      const steering = consumeForkestratorSteering(payload.conversationId, midNowTs, {
+        configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
+        forkestratorDir: options.forkestratorDir,
+        enabled: cfg.forkestratorEnabled !== false,
+      });
+      if (steering) return buildSteeringInjectStep(steering);
+    }
     return {};
   }
 
@@ -1048,6 +1144,15 @@ export function evaluate(payload, options = {}) {
         },
       ],
     };
+  }
+
+  if (payload.conversationId && cfg.forkestratorEnabled !== false && !forkCmd.matched) {
+    const steering = consumeForkestratorSteering(payload.conversationId, nowTs, {
+      configPath: options.configPath || (process.env.CONTEXTUATE_CONFIG_PATH || '').trim() || undefined,
+      forkestratorDir: options.forkestratorDir,
+      enabled: cfg.forkestratorEnabled !== false,
+    });
+    if (steering) return buildSteeringInjectStep(steering);
   }
 
   // Reverse `!fork <id>`: register source thread (if no ID / same thread) OR inject handoff context into a new thread.

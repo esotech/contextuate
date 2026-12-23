@@ -11,7 +11,8 @@ const VALID_STAMP_MODE_SET = new Set(STAMP_MODES);
 const LEADING_DATE_BRACKET_RE =
   /^\[\d{4}-\d{2}-\d{2}(?:\.\.(?:\d{4}-)?\d{2}-\d{2})?\]\s*/;
 const LEADING_COPY_OF_RE = /^copy\s+of\s+/i;
-const PHASE_PREFIX_RE = /^\[?\s*(?:phase|p)\s*\d+(?:\s*\/\s*\d+)?\s*(?:\]|[:—–-])\s*/i;
+const PHASE_PREFIX_RE =
+  /^\[?\s*(?:phase|p)\s*\d+(?:\s*\/\s*\d+)?(?:\s*·\s*[^\]]+)?\s*(?:\]|[:—–-])\s*/i;
 
 /**
  * Validate and normalize a date-stamping mode (`range` | `last` | `created` | `off`).
@@ -148,4 +149,48 @@ export function formatPhaseTitle({ phase, totalPhases, title, subtitle = '' }) {
   if (!body) return prefix;
   if (PHASE_PREFIX_RE.test(body)) return body;
   return `${prefix} ${body}`;
+}
+
+/**
+ * Format Phase 0 (Origin) conversation title with an optional live status badge:
+ * - plan:      `[P0/4 · plan] Epic Title`
+ * - running:   `[P0/4 · ▶ P2] Epic Title`
+ * - waiting:   `[P0/4 · ⏸ P2] Epic Title`
+ * - blocked:   `[P0/4 · ✖ P2] Epic Title`
+ * - paused:    `[P0/4 · ⏹ P2] Epic Title`
+ * - aborted:   `[P0/4 · ⏹ aborted] Epic Title`
+ * - completed: `[P0/4 · ✓] Epic Title`
+ * Composes idempotently with date brackets (`formatStampedTitle`) and strips any prior phase prefix.
+ */
+const ORIGIN_STATUS_BADGES = Object.freeze({
+  completed: () => '✓',
+  running: (phaseTag) => `▶${phaseTag || ' P1'}`,
+  waiting: (phaseTag) => `⏸${phaseTag}`,
+  blocked: (phaseTag) => `✖${phaseTag}`,
+  failed: (phaseTag) => `✖${phaseTag}`,
+  paused: (phaseTag) => `⏹${phaseTag}`,
+  aborted: () => '⏹ aborted',
+  plan: () => 'plan',
+});
+
+export function formatOriginStatusTitle({
+  totalPhases,
+  title,
+  state = 'plan',
+  activePhase = 0,
+  includeStatus = true,
+} = {}) {
+  const total = Math.trunc(Number(totalPhases) || 0);
+  const parsed = parseTitlePrefixes(title);
+  const cleanBase = parsed.baseTitle || stripDatePrefix(title);
+  if (!includeStatus) {
+    return formatPhaseTitle({ phase: 0, totalPhases: total, title: cleanBase });
+  }
+  const basePrefix = total > 0 ? `P0/${total}` : 'P0';
+  const phaseNum = Math.max(0, Math.trunc(Number(activePhase) || 0));
+  const phaseTag = phaseNum > 0 ? ` P${phaseNum}` : '';
+  const key = String(state || 'plan').toLowerCase();
+  const badgeFn = ORIGIN_STATUS_BADGES[key] || ORIGIN_STATUS_BADGES.plan;
+  const prefix = `[${basePrefix} · ${badgeFn(phaseTag)}]`;
+  return cleanBase ? `${prefix} ${cleanBase}` : prefix;
 }

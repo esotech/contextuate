@@ -90,12 +90,16 @@ test('runtime-config seeds structured forkestrator defaults', () => {
   assert.equal(config.forkestrator.enabled, true);
   assert.equal(config.forkestrator.defaultGateMode, 'auto');
   assert.equal(config.forkestrator.maxPhases, 12);
+  assert.equal(config.forkestrator.maxExpansionsPerPhase, 4);
+  assert.equal(config.forkestrator.maxDynamicPhases, 6);
   assert.equal(config.forkestrator.defaultModel, 'gemini-4-neon-medium');
   assert.equal(config.forkestrator.snapshotHandoff, true);
   assert.equal(config.forkestrator.autoArchiveOnClose, false);
 
   const loaded = getForkestratorConfig({ configPath });
   assert.equal(loaded.defaultGateMode, 'auto');
+  assert.equal(loaded.maxExpansionsPerPhase, 4);
+  assert.equal(loaded.maxDynamicPhases, 6);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -1035,10 +1039,515 @@ test('fork close --stamp date-stamps completed phase titles while preserving [PX
   });
   assert.equal(closed.ok, true);
   assert.equal(closed.stamped.length, 2);
-  assert.equal(closed.stamped[0].title, '[2026-12-20] [P0/2] Rollout Alpha');
+  assert.equal(closed.stamped[0].title, '[2026-12-20] [P0/2 · ✓] Rollout Alpha');
   assert.equal(closed.stamped[1].title, '[2026-12-20..12-21] [P1/2] Rollout Alpha (Core API)');
   const updateCalls = calls.filter((c) => c.method === 'UpdateConversation');
   assert.ok(updateCalls.some((c) => c.body?.annotations?.title === closed.stamped[1].title));
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork expand inserts bounded dynamic sub-phases, stamps depth=1 on spawn, and blocks recursion', async () => {
+  const tmp = makeTempDir('ctxu8-fork-expand-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000101';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  // Init with 2 planned phases (Phase 0 -> 1 -> 2)
+  const initRes = await runFork({
+    ...parseForkArgs(['init', '--title', 'Dynamic Chain', '--phases', '2', '--group', 'exp-1']),
+    ...common,
+  });
+  assert.equal(initRes.manifest.phases[0].depth, 0);
+  assert.equal(initRes.manifest.phases[0].dynamic, false);
+
+  // Spawn Phase 1 (static, depth=0)
+  const p1Res = await runFork({
+    ...parseForkArgs(['next', 'exp-1', '--subtitle', 'Discovery']),
+    ...common,
+  });
+  const p1Entry = p1Res.manifest.phases.find((p) => p.phase === 1);
+  assert.equal(p1Entry.depth, 0);
+  assert.equal(p1Entry.dynamic, false);
+
+  // Verify early-completion short-circuit note is included on non-final phases
+  const p1CreateCall = calls.find((c) => c.method === 'CreateConversation');
+  assert.match(p1CreateCall.body.prompt[0].text, /Early completion short-circuit/i);
+  assert.match(p1CreateCall.body.prompt[0].text, /ctxu8 agy fork close exp-1/);
+
+  // Phase 1 expands by 2 dynamic sub-phases using --subphases alias
+  const expRes = await runFork({
+    ...parseForkArgs(['expand', 'exp-1', '--subphases', '2', '--reason', 'Split schema & backfill']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p1Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(expRes.ok, true);
+  assert.equal(expRes.expandedByPhase, 1);
+  assert.equal(expRes.added, 2);
+  assert.deepEqual(expRes.allocatedPhases, [2, 3]);
+  assert.equal(expRes.previousTotalPhases, 2);
+  assert.equal(expRes.totalPhases, 4);
+  assert.equal(expRes.manifest.totalPhases, 4);
+  assert.equal(expRes.manifest.dynamicPhaseMap['2'].depth, 1);
+  assert.equal(expRes.manifest.dynamicPhaseMap['2'].dynamic, true);
+  assert.equal(expRes.manifest.dynamicPhaseMap['2'].expandedByPhase, 1);
+  assert.equal(expRes.manifest.dynamicPhaseMap['3'].depth, 1);
+  assert.equal(expRes.manifest.expansions.length, 1);
+  assert.equal(expRes.manifest.expansions[0].reason, 'Split schema & backfill');
+
+  // Verify handoff.md records the expansion and reason
+  const handoffText = fs.readFileSync(initRes.paths.handoffPath, 'utf8');
+  assert.match(handoffText, /Dynamic Expansion \(\+2 -> 4 total phases/);
+  assert.match(handoffText, /Split schema & backfill/);
+
+  // Spawn Phase 2 (dynamic slot -> depth=1, dynamic=true)
+  const p2Res = await runFork({
+    ...parseForkArgs(['next', 'exp-1', '--subtitle', 'Schema Split']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p1Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  const p2Entry = p2Res.manifest.phases.find((p) => p.phase === 2);
+  assert.equal(p2Entry.depth, 1);
+  assert.equal(p2Entry.dynamic, true);
+  assert.equal(p2Entry.expandedByPhase, 1);
+  const p2CreateCall = calls.filter((c) => c.method === 'CreateConversation')[1];
+  assert.match(p2CreateCall.body.prompt[0].text, /depth=1/);
+  assert.match(p2CreateCall.body.prompt[0].text, /cannot expand further/i);
+
+  // Recursive expansion from Phase 2 (depth=1) MUST be refused (even if --from-phase 0 is passed!)
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['expand', 'exp-1', '--add', '1', '--from-phase', '0']),
+        ...common,
+        env: { ANTIGRAVITY_CONVERSATION_ID: p2Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+      }),
+    /dynamically created phases cannot expand further/i,
+  );
+
+  // Also refused when resolved via --from-phase 2 without conversation ID
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['expand', 'exp-1', '--add', '1', '--from-phase', '2']),
+        ...common,
+        env: { ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+      }),
+    /dynamically created phases cannot expand further/i,
+  );
+
+  // Spawn Phase 3 (dynamic) and Phase 4 (static, depth=0)
+  const p3Res = await runFork({
+    ...parseForkArgs(['next', 'exp-1', '--subtitle', 'Backfill']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p2Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(p3Res.manifest.phases.find((p) => p.phase === 3).depth, 1);
+
+  const p4Res = await runFork({
+    ...parseForkArgs(['next', 'exp-1', '--subtitle', 'Final Static Phase']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p3Res.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  const p4Entry = p4Res.manifest.phases.find((p) => p.phase === 4);
+  assert.equal(p4Entry.depth, 0);
+  assert.equal(p4Entry.dynamic, false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork expand enforces maxExpansionsPerPhase, maxDynamicPhases, and maxPhases caps', async () => {
+  const tmp = makeTempDir('ctxu8-fork-caps-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      forkestrator: {
+        maxExpansionsPerPhase: 2,
+        maxDynamicPhases: 3,
+        maxPhases: 5,
+      },
+    }),
+    'utf8',
+  );
+  const { fetchImpl } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000202';
+  const models = [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', baseId: 'gemini-4-neon', thinking: 'medium' },
+  ];
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:12345',
+    csrfToken: 'tok',
+    models,
+    quiet: true,
+    fetchImpl,
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  };
+
+  // Group 1: Test per-phase cap (maxExpansionsPerPhase = 2) and global dynamic cap (maxDynamicPhases = 3)
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Caps Group 1', '--phases', '2', '--group', 'caps-1']),
+    ...common,
+  });
+
+  // Phase 0 expands by 2 -> allowed (2/2 per-phase, 2/3 dynamic, 4/5 total)
+  const e1 = await runFork({
+    ...parseForkArgs(['expand', 'caps-1', '--add', '2']),
+    ...common,
+  });
+  assert.equal(e1.totalPhases, 4);
+  assert.deepEqual(e1.allocatedPhases, [1, 2]);
+
+  // Phase 0 tries to expand by 1 more -> exceeds maxExpansionsPerPhase (2)
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['expand', 'caps-1', '--add', '1']),
+        ...common,
+      }),
+    /maxExpansionsPerPhase/i,
+  );
+
+  // Spawn phases 1, 2 (dynamic) and 3 (static)
+  const c1 = await runFork({ ...parseForkArgs(['next', 'caps-1']), ...common });
+  const c2 = await runFork({
+    ...parseForkArgs(['next', 'caps-1']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: c1.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  const c3 = await runFork({
+    ...parseForkArgs(['next', 'caps-1']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: c2.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(c3.manifest.phases.find((p) => p.phase === 3).depth, 0);
+
+  // Phase 3 tries to expand by 2 -> would be 4 total dynamic > maxDynamicPhases (3)
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['expand', 'caps-1', '--add', '2']),
+        ...common,
+        env: { ANTIGRAVITY_CONVERSATION_ID: c3.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+      }),
+    /maxDynamicPhases/i,
+  );
+
+  // Phase 3 expands by 1 -> allowed (1/2 per-phase, 3/3 dynamic, 5/5 total)
+  const e2 = await runFork({
+    ...parseForkArgs(['expand', 'caps-1', '--add', '1']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: c3.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(e2.totalPhases, 5);
+  assert.deepEqual(e2.allocatedPhases, [4]);
+
+  // Group 2: Test global total cap (maxPhases = 5)
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Caps Group 2', '--phases', '4', '--group', 'caps-2']),
+    ...common,
+  });
+
+  // Expanding by 2 from 4 total -> 6 > maxPhases (5), even though per-phase (2<=2) and dynamic (2<=3) pass
+  await assert.rejects(
+    () =>
+      runFork({
+        ...parseForkArgs(['expand', 'caps-2', '--add', '2']),
+        ...common,
+      }),
+    /exceeds maxPhases/i,
+  );
+
+  // --force overrides cap and bumps manifest.maxPhases so spawned phases succeed
+  const forced = await runFork({
+    ...parseForkArgs(['expand', 'caps-2', '--add', '2', '--force']),
+    ...common,
+  });
+  assert.equal(forced.totalPhases, 6);
+  assert.equal(forced.manifest.maxPhases, 6);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork control center: live origin title badges, report, pause/resume/abort, gate, and summary cap', async () => {
+  const tmp = makeTempDir('ctxu8-fork-cc-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000201';
+
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ forkestrator: { maxSummaryChars: 100, originTitleStatus: true } }),
+  );
+
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:43210',
+    csrfToken: 'tok',
+    fetchImpl,
+    models: [{ id: 'gemini-4-neon-medium' }],
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+    quiet: true,
+    execImpl: () => '',
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Control Epic', '--phases', '3', '--group', 'cc-1']),
+    ...common,
+  });
+
+  // Spawn Phase 1 -> Origin title updates to [P0/3 · ▶ P1] Control Epic
+  const p1 = await runFork({
+    ...parseForkArgs(['next', 'cc-1', '--subtitle', 'Schema']),
+    ...common,
+  });
+  assert.equal(p1.manifest.originStatusTitle, '[P0/3 · ▶ P1] Control Epic');
+
+  // Expand by +2 -> Origin title updates to [P0/5 · ▶ P1] Control Epic
+  const exp = await runFork({
+    ...parseForkArgs(['expand', 'cc-1', '--add', '2', '--reason', 'Extra slices']),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p1.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(exp.manifest.originStatusTitle, '[P0/5 · ▶ P1] Control Epic');
+
+  // Report blocked with long summary -> capped at 100 chars and Origin title flips to ✖ P1
+  const longSummary = 'Blocked on schema verification because ' + 'x'.repeat(160);
+  const rep = await runFork({
+    ...parseForkArgs(['report', 'cc-1', '--status', 'blocked', '--summary', longSummary]),
+    ...common,
+    env: { ANTIGRAVITY_CONVERSATION_ID: p1.conversationId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+  });
+  assert.equal(rep.status, 'blocked');
+  assert.ok(rep.summary.length <= 100);
+  assert.ok(rep.summary.endsWith('…'));
+  assert.equal(rep.manifest.originStatusTitle, '[P0/5 · ✖ P1] Control Epic');
+
+  // Pause (hard) -> blocks fork next and flips Origin title to ⏹ P1
+  const paused = await runFork({
+    ...parseForkArgs(['pause', 'cc-1', '--hard', '--reason', 'Wait for API review']),
+    ...common,
+  });
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.hard, true);
+  assert.equal(paused.manifest.originStatusTitle, '[P0/5 · ⏹ P1] Control Epic');
+  await assert.rejects(
+    () => runFork({ ...parseForkArgs(['next', 'cc-1']), ...common }),
+    /is paused/i,
+  );
+
+  // Resume + flip gateMode mid-flight to gated
+  const resumed = await runFork({ ...parseForkArgs(['resume', 'cc-1']), ...common });
+  assert.equal(resumed.status, 'active');
+  const gated = await runFork({ ...parseForkArgs(['gate', 'cc-1', 'gated']), ...common });
+  assert.equal(gated.gateMode, 'gated');
+
+  // Spawn Phase 2 (now gated) -> Origin title flips to ⏸ P2
+  const p2 = await runFork({
+    ...parseForkArgs(['next', 'cc-1', '--subtitle', 'API', '--summary', 'Phase 1 unblocked and passed']),
+    ...common,
+  });
+  assert.equal(p2.gateMode, 'gated');
+  assert.equal(p2.manifest.originStatusTitle, '[P0/5 · ⏸ P2] Control Epic');
+
+  // Close -> Origin title flips to ✓
+  const closed = await runFork({
+    ...parseForkArgs(['close', 'cc-1', '--summary', 'All done']),
+    ...common,
+  });
+  assert.equal(closed.manifest.originStatusTitle, '[P0/5 · ✓] Control Epic');
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.method === 'UpdateConversation' &&
+        c.body?.conversationId === originId &&
+        c.body?.annotations?.title === '[P0/5 · ✓] Control Epic',
+    ),
+  );
+
+  // Abort test on a second group
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Abortable', '--phases', '2', '--group', 'cc-abort']),
+    ...common,
+  });
+  const aborted = await runFork({
+    ...parseForkArgs(['abort', 'cc-abort', '--reason', 'Superseded']),
+    ...common,
+  });
+  assert.equal(aborted.status, 'aborted');
+  assert.equal(aborted.manifest.originStatusTitle, '[P0/2 · ⏹ aborted] Abortable');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork steer targets specific phases without leaking across boundaries and surfaces missed notes', async () => {
+  const tmp = makeTempDir('ctxu8-fork-steer-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl, calls } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000202';
+
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:43210',
+    csrfToken: 'tok',
+    fetchImpl,
+    models: [{ id: 'gemini-4-neon-medium' }],
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+    quiet: true,
+    execImpl: () => '',
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Steer Epic', '--phases', '3', '--group', 'steer-1']),
+    ...common,
+  });
+  await runFork({ ...parseForkArgs(['next', 'steer-1', '--subtitle', 'P1']), ...common });
+
+  // Queue three steering notes: one for P1 (undelivered before P1 completes), one for P2, one for all
+  const s1 = await runFork({
+    ...parseForkArgs(['steer', 'steer-1', '--phase', '1', '--note', 'Only for Phase 1']),
+    ...common,
+  });
+  assert.equal(s1.steering.targetPhase, 1);
+
+  const s2 = await runFork({
+    ...parseForkArgs(['steer', 'steer-1', '--phase', '2', '--note', 'Use v2 adapter in Phase 2']),
+    ...common,
+  });
+  assert.equal(s2.steering.targetPhase, 2);
+
+  const sAll = await runFork({
+    ...parseForkArgs(['steer', 'steer-1', '--phase', 'all', '--note', 'Do not touch migrations']),
+    ...common,
+  });
+  assert.equal(sAll.steering.targetPhase, 'all');
+
+  // Advance to Phase 2 -> P1's undelivered note expires (never leaks to P2!), P2 & all notes are injected
+  const p2 = await runFork({
+    ...parseForkArgs(['next', 'steer-1', '--subtitle', 'P2', '--summary', 'P1 done']),
+    ...common,
+  });
+  const createP2 = calls.filter((c) => c.method === 'CreateConversation')[1];
+  const p2Prompt = createP2.body.prompt[0].text;
+  assert.doesNotMatch(p2Prompt, /Only for Phase 1/);
+  assert.match(p2Prompt, /Use v2 adapter in Phase 2/);
+  assert.match(p2Prompt, /Do not touch migrations/);
+
+  const manifest = p2.manifest;
+  const expiredS1 = manifest.steering.find((s) => s.seq === 1);
+  assert.ok(expiredS1.expiredAt, 'Missed Phase 1 steering must be marked expired');
+  assert.ok(manifest.steering.find((s) => s.seq === 2).deliveredTo['2']);
+  assert.ok(manifest.steering.find((s) => s.seq === 3).deliveredTo['2']);
+
+  // Watch surfaces missedSteering and clickable phase index
+  const watched = await runFork({
+    ...parseForkArgs(['watch', 'steer-1', '--once']),
+    ...common,
+  });
+  assert.equal(watched.missedSteering.length, 1);
+  assert.equal(watched.missedSteering[0].seq, 1);
+  assert.equal(watched.index.length, 2);
+  assert.match(watched.index[0].markdownLink, /^\[Phase 1\]\(conversation:\/\//);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('fork watch polls until manifest changes and detects live IDLE stall', async () => {
+  const tmp = makeTempDir('ctxu8-fork-watch-');
+  const baseDir = path.join(tmp, 'forkestrator');
+  const configPath = path.join(tmp, 'config.json');
+  const { fetchImpl } = makeMockFetch();
+  const originId = '00000000-0000-4000-8000-000000000203';
+
+  const common = {
+    baseDir,
+    configPath,
+    lsAddress: '127.0.0.1:43210',
+    csrfToken: 'tok',
+    fetchImpl,
+    models: [{ id: 'gemini-4-neon-medium' }],
+    env: { ANTIGRAVITY_CONVERSATION_ID: originId, ANTIGRAVITY_PROJECT_ID: 'proj-1' },
+    quiet: true,
+    execImpl: () => '',
+  };
+
+  await runFork({
+    ...parseForkArgs(['init', '--title', 'Watch Epic', '--phases', '2', '--group', 'watch-1']),
+    ...common,
+  });
+  await runFork({ ...parseForkArgs(['next', 'watch-1', '--subtitle', 'Step 1']), ...common });
+
+  // Poll with --since <cursor>; on 1st sleep tick mutate phase 1 to running + simulate live IDLE stall
+  let ticks = 0;
+  const manifestPath = path.join(baseDir, 'watch-1', 'manifest.json');
+  const liveFetch = async (url, init) => {
+    const method = url.split('/').pop();
+    if (method === 'GetConversation') {
+      const body = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            conversation: {
+              id: body.conversationId,
+              state: { runState: ticks >= 1 ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' },
+            },
+          });
+        },
+      };
+    }
+    return fetchImpl(url, init);
+  };
+
+  // Initial snapshot (live)
+  const snap1 = await runFork({
+    ...parseForkArgs(['watch', 'watch-1', '--once', '--live']),
+    ...common,
+    fetchImpl: liveFetch,
+  });
+  assert.ok(snap1.cursor);
+
+  const snap2 = await runFork({
+    ...parseForkArgs(['watch', 'watch-1', '--since', snap1.cursor, '--live', '--interval', '1']),
+    ...common,
+    fetchImpl: liveFetch,
+    sleepImpl: async () => {
+      ticks += 1;
+      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      m.phases.find((p) => p.phase === 1).status = 'running';
+      fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2));
+    },
+  });
+
+  assert.equal(snap2.changed, true);
+  assert.equal(snap2.timedOut, false);
+  assert.equal(snap2.state, 'waiting');
+  assert.equal(snap2.stalledPhases.length, 1);
+  assert.equal(snap2.stalledPhases[0].reason, 'idle_without_advance');
+  const updatedManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(updatedManifest.originStatusTitle, '[P0/2 · ⏸ P1] Watch Epic');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
