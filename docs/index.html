@@ -37,6 +37,7 @@
             <div class="nav-links">
                 <a href="#how-it-works">How It Works</a>
                 <a href="#capabilities">Capabilities</a>
+                <a href="for-agents.html" class="nav-keep">For Agents</a>
                 <a href="cli.html" class="nav-keep">CLI Reference</a>
                 <a href="#cache">Cache Curve</a>
                 <a href="#harnesses">Harnesses</a>
@@ -52,7 +53,7 @@
             <img src="assets/logo.png" alt="Contextuate Logo" class="hero-logo">
             <div class="pill">
                 <span class="pill-dot"></span>
-                <span id="version-tag">v3.3.2</span>
+                <span id="version-tag">v3.5.0</span>
                 <span>· Zero Runtime Deps · Node.js &ge; 26.15.1</span>
             </div>
             <h1>Deterministic Guardrails for AI Coding Assistants</h1>
@@ -61,7 +62,8 @@
                 instruction truncation, broken cross-harness agent frontmatter, and uncached 300k-token billing spikes.
             </p>
             <div class="hero-actions">
-                <a href="cli.html" class="btn btn-primary">CLI Reference</a>
+                <a href="for-agents.html" class="btn btn-primary">For Agents</a>
+                <a href="cli.html" class="btn btn-secondary">CLI Reference</a>
                 <a href="#quickstart" class="btn btn-secondary">3-Minute Quick Start</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" class="btn btn-secondary" target="_blank" rel="noopener">Read the Standard</a>
             </div>
@@ -245,8 +247,10 @@
                         <p>
                             Detached Remote Control daemon management (<code>restart</code>, <code>update</code>,
                             <code>status</code>, <code>logs</code>), surface-safe <code>agy conversation</code> CRUD with
-                            project/model resolution and nonce-protected deletes, plus <code>agy fork</code>
-                            (Forkestrator) for deterministic multi-phase session chaining with <code>[PX/N]</code> titles.
+                            project/model resolution, title date-stamping, and nonce-protected deletes, plus
+                            <code>agy fork</code> (Forkestrator) for deterministic multi-phase session chaining with
+                            0-token Control Center <code>watch</code>, bounded <code>expand</code>, targeted
+                            <code>steer</code>, and <code>gated</code> Brief &amp; Wait mode.
                         </p>
                         <a href="cli.html#agy" class="card-link">More details &rarr;</a>
                     </div>
@@ -510,10 +514,12 @@ contextuate hooks install --harness antigravity</code><button class="copy-btn" t
                 </div>
             </div>
             <div class="footer-links">
+                <a href="for-agents.html">For Agents</a>
                 <a href="cli.html">CLI Reference</a>
+                <a href="agents.md">agents.md</a>
+                <a href="llms.txt">llms.txt</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/harnesses" target="_blank" rel="noopener">Harnesses</a>
-                <a href="https://github.com/esotech/contextuate/tree/main/skills/multi-harness-authoring" target="_blank" rel="noopener">Authoring Skill</a>
                 <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
                 <a href="https://github.com/esotech/contextuate/tree/v2.1.2" target="_blank" rel="noopener">Legacy v2</a>
             </div>
