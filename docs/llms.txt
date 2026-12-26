@@ -1,0 +1,24 @@
+# Contextuate v3
+
+> Open standard, zero-dependency Node.js (>= 26.15.1) CLI (`@esotech/contextuate`, bin `contextuate` / `ctxu8`), and pre-call lifecycle hooks that keep AI coding assistants fast, bounded, and prompt-cache efficient across Antigravity, Claude Code, and Codex.
+
+## Primary Agent Entrypoint
+
+- [Agent Installation & Operating Guide](https://contextuate.md/agents.md): Complete token-lean Markdown playbook for installing `@esotech/contextuate`, configuring hooks, adopting repository budgets/layouts, and running Forkestrator (`ctxu8 agy fork`).
+- [For Agents Page (HTML)](https://contextuate.md/for-agents.html): Human-readable guide with copy-paste agent handoff prompts.
+- [CLI Reference](https://contextuate.md/cli.html): Documentation for `index-repo`, `link-agents`, `debt-sweep`, `check-budgets`, `hooks`, `config`, and `agy` (`restart`/`update`/`status`, `conversation`, `fork`).
+- [Global Installer Script](https://contextuate.md/install.sh): One-line shell installer for `@esotech/contextuate`.
+
+## Standards (Raw Markdown)
+
+- [Core Standard](https://raw.githubusercontent.com/esotech/contextuate/main/standard/CORE.md): `AGENTS.md`-only canon, hard byte/char budgets, `.agents/` frontmatter rules, No Silent Workarounds, Regression Fence & Diff Critic.
+- [Docs Layout](https://raw.githubusercontent.com/esotech/contextuate/main/standard/DOCS-LAYOUT.md): Tiered `docs/` vs `docs/ai/` vs `.cache/codebase_index.md` architecture.
+- [Prompt Caching](https://raw.githubusercontent.com/esotech/contextuate/main/standard/PROMPT-CACHING.md): Empirical implicit KV-cache decay curve and reload tiers.
+- [Multi-Root Workspaces](https://raw.githubusercontent.com/esotech/contextuate/main/standard/MULTI-ROOT.md): Hub-and-spoke placement and `resources[0]` rules.
+
+## Per-Harness Packs
+
+- [Antigravity Standard](https://raw.githubusercontent.com/esotech/contextuate/main/harnesses/antigravity/STANDARD.md): `session-guard.mjs` PreInvocation/PreToolUse hook, 4 bundled skills (`gemini-orchestrator`, `gemini-forkestrator`, `ctxu8-agy-conversations`, `ctxu8-agy-daemon`), and `ctxu8 agy`.
+- [Claude Code Standard](https://raw.githubusercontent.com/esotech/contextuate/main/harnesses/claude/STANDARD.md): Native `AGENTS.md` discovery, optional 1-line `CLAUDE.md` (`@AGENTS.md`) shim, and `claude-orchestrator`.
+- [Codex CLI Standard](https://raw.githubusercontent.com/esotech/contextuate/main/harnesses/codex/STANDARD.md): Generated `.codex/agents/*.toml`, managed `.codex/config.toml`, and `codex-orchestrator`.
+- [Multi-Harness Authoring Skill](https://raw.githubusercontent.com/esotech/contextuate/main/skills/multi-harness-authoring/SKILL.md): Authoring rules and cross-harness frontmatter matrix.

@@ -2,6 +2,14 @@
 
 All notable changes to `@esotech/contextuate` are documented here.
 
+## [3.5.1] - 2026-12-25
+
+### Added
+- **For Agents site page & machine-readable endpoints (`docs/for-agents.html`, `docs/agents.md`, `docs/llms.txt`, `docs/index.html`, `docs/cli.html`, `docs/styles.css`, `README.md`, PR `#71`):**
+  - Added `https://contextuate.md/for-agents.html` with a 3-tab copy-paste agent handoff prompt box (*Install on Machine*, *Adopt in Repo*, *Run Forkestrator*), 4-step setup playbook, Forkestrator (`ctxu8 agy fork`) guide, cross-harness matrix, and verification checklist.
+  - Added token-lean plain-Markdown `https://contextuate.md/agents.md` and `https://contextuate.md/llms.txt` endpoints for direct zero-HTML fetching by AI coding assistants.
+  - Refreshed `docs/index.html` and `docs/cli.html` with `v3.5.0` Forkestrator Control Center features (`expand`, `watch`, `steer`, `report`, `pause`/`resume`/`abort`, `gate`, Brief & Wait `gated` mode) and `session-guard` settings (`forkGateGuard`, `emptySessionGuard`).
+
 ## [3.5.0] - 2026-12-23
 
 ### Added

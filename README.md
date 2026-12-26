@@ -5,9 +5,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 26.15.1](https://img.shields.io/badge/Node.js-%3E%3D26.15.1-brightgreen.svg)](package.json)
 [![Website](https://img.shields.io/badge/docs-contextuate.md-1477c2.svg)](https://contextuate.md)
+[![For Agents](https://img.shields.io/badge/for--agents-agents.md-10b981.svg)](https://contextuate.md/for-agents.html)
 
 Contextuate v3 shifts from static v2 repo scaffolding (`docs/ai/.contextuate/`, generic personas, and heavy monitor daemons) to **deterministic runtime guards, `< 1s` CLI checks, and modular per-harness packs** with zero runtime npm dependencies.
 
+> **Handing setup to an AI coding assistant?** Point your agent at [`https://contextuate.md/agents.md`](https://contextuate.md/agents.md) (or grab copy-paste handoff prompts on [`https://contextuate.md/for-agents.html`](https://contextuate.md/for-agents.html) and the [`llms.txt`](https://contextuate.md/llms.txt) index).
+>
 > **Looking for v2 (`@esotech/contextuate@2.1.2`)?** Archived on git tag [`v2.1.2`](https://github.com/esotech/contextuate/tree/v2.1.2).
 
 ---
