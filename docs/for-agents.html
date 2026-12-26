@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>For Agents — Contextuate v3</title>
+    <meta name="description"
+        content="Copy-paste agent setup prompts, raw agents.md and llms.txt endpoints, repo adoption steps, and Forkestrator patterns for AI coding assistants.">
+
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://contextuate.md/for-agents.html">
+    <meta property="og:title" content="For Agents — Contextuate v3">
+    <meta property="og:description"
+        content="Point your AI coding assistant at contextuate.md/agents.md or copy a ready-to-run handoff prompt to install Contextuate v3, hooks, budgets, and Forkestrator.">
+    <meta property="og:image" content="https://contextuate.md/assets/logo.png">
+
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:url" content="https://contextuate.md/for-agents.html">
+    <meta name="twitter:title" content="For Agents — Contextuate v3">
+    <meta name="twitter:description"
+        content="Machine-readable agents.md, llms.txt, and copy-paste prompts so AI coding assistants can install and adopt Contextuate v3 cleanly.">
+    <meta name="twitter:image" content="https://contextuate.md/assets/logo.png">
+
+    <link rel="stylesheet" href="styles.css">
+    <link rel="icon" type="image/png" href="assets/logo.png">
+</head>
+
+<body>
+
+    <nav class="topbar">
+        <div class="container topbar-inner">
+            <a href="index.html" class="brand">
+                <img src="assets/logo.png" alt="Contextuate">
+                <span>Contextuate</span>
+            </a>
+            <div class="nav-links">
+                <a href="index.html#how-it-works">How It Works</a>
+                <a href="index.html#capabilities">Capabilities</a>
+                <a href="for-agents.html" class="active nav-keep">For Agents</a>
+                <a href="cli.html" class="nav-keep">CLI Reference</a>
+                <a href="index.html#harnesses">Harnesses</a>
+                <a href="index.html#budgets">Budgets</a>
+                <a href="https://github.com/esotech/contextuate" class="nav-cta" target="_blank" rel="noopener">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <header class="cli-hero">
+        <div class="container">
+            <div class="pill">
+                <span class="pill-dot"></span>
+                <span id="version-tag">v3.5.0</span>
+                <span>· Machine-Readable Playbook · agents.md &amp; llms.txt</span>
+            </div>
+            <h1>For Agents (and Humans Handing Off Setup)</h1>
+            <p class="hero-sub">
+                Want your AI coding assistant to install Contextuate, wire pre-call hooks, enforce repo budgets, or run
+                a multi-phase Forkestrator rollout? Copy a prompt below or point your agent straight at the token-lean
+                Markdown guide at <a href="agents.md"><code>https://contextuate.md/agents.md</code></a>.
+            </p>
+
+            <div class="hero-actions" style="justify-content:flex-start;margin-bottom:2rem;">
+                <a href="agents.md" class="btn btn-primary">Raw agents.md</a>
+                <a href="llms.txt" class="btn btn-secondary">llms.txt Index</a>
+                <a href="cli.html" class="btn btn-secondary">CLI Reference</a>
+            </div>
+
+            <div class="prompt-box">
+                <div class="install-tabs">
+                    <div class="install-tab-group" role="tablist" aria-label="Agent handoff prompts">
+                        <button class="tab-btn active" data-prompt="machine" type="button">Install on Machine</button>
+                        <button class="tab-btn" data-prompt="repo" type="button">Adopt in Repo</button>
+                        <button class="tab-btn" data-prompt="fork" type="button">Run Forkestrator</button>
+                    </div>
+                    <button class="copy-btn" type="button" onclick="copyPrompt(this)">Copy Prompt</button>
+                </div>
+                <div class="prompt-body">
+                    <pre class="prompt-pre"><code id="agent-prompt">Read https://contextuate.md/agents.md and install Contextuate v3 (@esotech/contextuate) on this machine:
+1. Verify Node.js &gt;= 26.15.1, install @esotech/contextuate globally, and confirm ~/.contextuate/bin/ctxu8 --version works.
+2. Run `ctxu8 hooks status`; if Antigravity is detected, run `ctxu8 hooks install --harness antigravity` and `ctxu8 hooks check --harness antigravity`.
+3. Report the installed version, active hooks/skills, and current `ctxu8 config show` summary.</code></pre>
+                </div>
+            </div>
+
+            <div class="cli-jump-nav" aria-label="Jump to section">
+                <a href="#endpoints" class="cli-jump-pill">Raw Endpoints</a>
+                <a href="#setup-flow" class="cli-jump-pill">4-Step Setup</a>
+                <a href="#forkestrator" class="cli-jump-pill">Forkestrator</a>
+                <a href="#harness-matrix" class="cli-jump-pill">Harness Matrix</a>
+                <a href="#verify" class="cli-jump-pill">Verification Gate</a>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <section id="endpoints" class="cmd-section">
+            <div class="container">
+                <div class="section-eyebrow">Zero-HTML Token-Lean Fetching</div>
+                <h2>Machine-Readable Endpoints</h2>
+                <p class="section-lead">
+                    Instead of burning tokens scraping HTML and CSS, agents can fetch compact, strictly structured
+                    plain Markdown directly from <code>contextuate.md</code> or GitHub raw URLs.
+                </p>
+
+                <div class="bento">
+                    <div class="card">
+                        <span class="card-badge">Primary Playbook</span>
+                        <h3><code>https://contextuate.md/agents.md</code></h3>
+                        <p>
+                            Self-contained Markdown guide covering prerequisites, global install, per-harness hook setup,
+                            repo layout &amp; budgets, CI gates, <code>ctxu8 agy</code>, and Forkestrator commands in a
+                            single fetch.
+                        </p>
+                        <a href="agents.md" class="card-link">Open raw agents.md &rarr;</a>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">Discovery Index</span>
+                        <h3><code>https://contextuate.md/llms.txt</code></h3>
+                        <p>
+                            Standard <code>llms.txt</code> directory linking to <code>agents.md</code>,
+                            <code>cli.html</code>, <code>install.sh</code>, and every raw Markdown file under
+                            <code>standard/</code> and <code>harnesses/</code>.
+                        </p>
+                        <a href="llms.txt" class="card-link">Open llms.txt &rarr;</a>
+                    </div>
+                </div>
+
+                <pre style="margin-top:1.25rem;"><code># Fetch the compact agent playbook directly from a terminal or tool call
+curl -fsSL https://contextuate.md/agents.md
+curl -fsSL https://contextuate.md/llms.txt</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <section id="setup-flow" class="cmd-section">
+            <div class="container">
+                <div class="section-eyebrow">Implementation Playbook</div>
+                <h2>4 Steps for an Agent to Install &amp; Adopt Contextuate</h2>
+                <p class="section-lead">
+                    Every command is idempotent, zero-dependency Node.js <code>&ge; 26.15.1</code> ESM, and runs in
+                    under a second. Installing <code>@esotech/contextuate</code> registers both <code>contextuate</code>
+                    and the short alias <code>ctxu8</code> (plus zero-lookup shims at <code>~/.contextuate/bin/ctxu8</code>
+                    for non-login agent shells).
+                </p>
+
+                <div class="bento">
+                    <div class="card">
+                        <span class="card-badge">Step 1 · Machine</span>
+                        <h3>Install Global CLI &amp; Shims</h3>
+                        <p>
+                            Verify <code>node -v</code> is <code>&ge; 26.15.1</code>, install globally from npm (or
+                            <code>install.sh</code>), and confirm the self-healing shim at
+                            <code>~/.contextuate/bin/ctxu8</code> responds cleanly.
+                        </p>
+                        <pre style="margin-top:1rem;margin-bottom:0;"><code>node -v
+npm install -g @esotech/contextuate
+~/.contextuate/bin/ctxu8 --version --no-update-check</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">Step 2 · Harness</span>
+                        <h3>Wire Pre-Call Hooks &amp; Bundled Skills</h3>
+                        <p>
+                            Inspect detected harnesses, install Antigravity's <code>session-guard.mjs</code> + all 4
+                            bundled skills (without touching user-owned skills), and verify parity.
+                        </p>
+                        <pre style="margin-top:1rem;margin-bottom:0;"><code>ctxu8 hooks status
+ctxu8 hooks install --harness antigravity
+ctxu8 hooks check --harness antigravity
+ctxu8 config show</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">Step 3 · Repository</span>
+                        <h3>Slim <code>AGENTS.md</code> &amp; Canonical <code>.agents/</code></h3>
+                        <p>
+                            Keep one root <code>AGENTS.md</code> (<code>&le; 6 KB</code>), move long prose into
+                            <code>docs/ai/</code>, place skills &amp; subagents under <code>.agents/</code> (use
+                            <code>disallowedTools: [Edit, Write]</code>, never Claude-only <code>tools:</code>), and
+                            project cleanly to all harnesses.
+                        </p>
+                        <pre style="margin-top:1rem;margin-bottom:0;"><code>ctxu8 index-repo --ensure-ignore --install-hook
+ctxu8 link-agents
+ctxu8 check-budgets
+ctxu8 debt-sweep --diff</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+
+                    <div class="card">
+                        <span class="card-badge">Step 4 · CI Gates</span>
+                        <h3>Lock In Zero Drift &amp; Zero Debt</h3>
+                        <p>
+                            Add the three fast read-only checks to CI so instruction bloat, unprojected skills, and
+                            unlinked <code>TODO</code>/<code>HACK</code> shims fail fast before merge.
+                        </p>
+                        <pre style="margin-top:1rem;margin-bottom:0;"><code>npx @esotech/contextuate check-budgets
+npx @esotech/contextuate link-agents --check
+npx @esotech/contextuate debt-sweep --diff origin/main --strict</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="forkestrator" class="cmd-section">
+            <div class="container">
+                <div class="section-eyebrow">Deterministic Multi-Phase Chaining</div>
+                <h2>Why &amp; How Agents Use Forkestrator (<code>ctxu8 agy fork</code>)</h2>
+                <p class="section-lead">
+                    Long single-thread rollouts degrade as stale tool traces pile up, KV-cache prefixes balloon, and
+                    auto-compaction drops edge cases. Forkestrator turns multi-step epics into a deterministic relay
+                    race across fresh Antigravity conversations sharing one living plan under
+                    <code>~/.contextuate/forkestrator/&lt;groupId&gt;/</code>.
+                </p>
+
+                <div class="steps-grid">
+                    <div class="step-card">
+                        <div class="step-num">P0</div>
+                        <h3>Plan &amp; Supervise at 0 Tokens</h3>
+                        <p>
+                            Origin initializes the group, writes <code>artifacts/spec.md</code> and Phase 1 in
+                            <code>artifacts/handoff.md</code>, spawns Phase 1, and optionally runs
+                            <code>fork watch --live</code> in the background (0 LLM tokens) — waking only on
+                            transitions, blockers, or stalls while auto-updating its live sidebar title
+                            (<code>[P0/N · ▶ P1]</code>).
+                        </p>
+                    </div>
+
+                    <div class="step-card">
+                        <div class="step-num">Pk</div>
+                        <h3>Fresh Context &amp; Atomic Baton Pass</h3>
+                        <p>
+                            Each phase starts with <code>0</code> stale history, reads <code>handoff.md</code> in one
+                            call, executes &amp; verifies, updates <code>handoff.md</code>, and runs
+                            <code>fork next</code> (snapshotting the handoff per transition). In <code>gated</code>
+                            mode, Turn 1 runs a read-only <strong>Brief &amp; Wait</strong> until approved.
+                        </p>
+                    </div>
+
+                    <div class="step-card">
+                        <div class="step-num">Ctrl</div>
+                        <h3>Steer, Expand, Pause, or Close</h3>
+                        <p>
+                            Origin can inject phase-targeted directives (<code>fork steer --phase next</code>), add
+                            bounded non-recursive sub-phases (<code>fork expand --add 2</code>), enforce
+                            <code>pause --hard</code> / <code>abort</code> via <code>session-guard</code>, and close
+                            cleanly with <code>fork close --stamp --archive</code>.
+                        </p>
+                    </div>
+                </div>
+
+                <pre><code># Phase 0 (Origin): initialize, write spec.md + handoff.md, spawn Phase 1, watch at 0 tokens
+ctxu8 agy fork init --title "Auth Migration" --phases 3 --gate auto --worktree /path/to/wt --verify "npm test"
+ctxu8 agy fork next &lt;groupId&gt; --subtitle "Schema &amp; migrations"
+ctxu8 agy fork watch &lt;groupId&gt; --live --since 0
+
+# Mid-flight control from Origin (targeted steering, bounded expansion, pause/resume/gate)
+ctxu8 agy fork steer &lt;groupId&gt; --phase next --note "Keep backwards-compatible cookie fallback"
+ctxu8 agy fork expand &lt;groupId&gt; --add 1 --reason "Split integration tests from cutover"
+
+# Phase k: update artifacts/handoff.md first, then pass the baton (or report blocked)
+ctxu8 agy fork next &lt;groupId&gt; --subtitle "Middleware cutover" --summary "Migrations &amp; unit tests green"
+ctxu8 agy fork report &lt;groupId&gt; --status blocked --summary "Waiting on staging credential"
+
+# Final phase: update artifacts/handoff.md and close
+ctxu8 agy fork close &lt;groupId&gt; --summary "All 3 phases verified and merged" --stamp --archive</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+            </div>
+        </section>
+
+        <section id="harness-matrix" class="cmd-section">
+            <div class="container">
+                <div class="section-eyebrow">Cross-Harness Compatibility</div>
+                <h2>What Gets Installed Per Harness</h2>
+                <p class="section-lead">
+                    Agents should only install hooks supported by the harness present on the host, while keeping
+                    repository conventions identical across every assistant.
+                </p>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Harness</th>
+                                <th>Repo Projection</th>
+                                <th>Runtime Hooks &amp; Skills</th>
+                                <th>Primary Command</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><strong>Antigravity 2.0+</strong></td>
+                                <td>Native <code>AGENTS.md</code> + <code>.agents/</code> (optional <code>--agy-json</code>)</td>
+                                <td><span class="status-pill status-live" style="margin-left:0;">Live</span> <code>session-guard.mjs</code> + 4 bundled skills in <code>~/.gemini/config/</code></td>
+                                <td><code>ctxu8 hooks install --harness antigravity</code></td>
+                            </tr>
+                            <tr>
+                                <td><strong>Claude Code</strong></td>
+                                <td><code>.claude/{skills,agents}</code> + optional 1-line <code>CLAUDE.md</code> (<code>@AGENTS.md</code>)</td>
+                                <td><span class="status-pill status-planned" style="margin-left:0;">Planned</span> Hook spec documented; includes <code>claude-orchestrator</code></td>
+                                <td><code>ctxu8 link-agents --harness claude --claude-shim</code></td>
+                            </tr>
+                            <tr>
+                                <td><strong>OpenAI Codex CLI</strong></td>
+                                <td>Generated <code>.codex/agents/*.toml</code> + managed <code>.codex/config.toml</code> block</td>
+                                <td><span class="status-pill status-planned" style="margin-left:0;">Planned</span> Includes <code>codex-orchestrator</code> &amp; read-only sandbox mapping</td>
+                                <td><code>ctxu8 link-agents --harness codex</code></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section id="verify" class="cmd-section">
+            <div class="container">
+                <div class="section-eyebrow">Definition of Done</div>
+                <h2>Agent Verification Checklist</h2>
+                <p class="section-lead">
+                    Before telling the user installation or adoption is complete, run these read-only verification
+                    commands and report their results.
+                </p>
+
+                <pre><code>~/.contextuate/bin/ctxu8 --version --no-update-check
+~/.contextuate/bin/ctxu8 hooks check --harness antigravity --no-update-check  # when Antigravity is installed
+~/.contextuate/bin/ctxu8 check-budgets
+~/.contextuate/bin/ctxu8 link-agents --check                                  # when .agents/ exists
+~/.contextuate/bin/ctxu8 debt-sweep --diff</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
+
+                <div class="callout-note">
+                    <strong>Configuring guardrails without env vars:</strong> Every <code>session-guard</code> and
+                    <code>forkestrator</code> setting lives in <code>~/.contextuate/config.json</code> (mode
+                    <code>0600</code>). Agents should inspect and edit settings via
+                    <code>ctxu8 config show|get|set|enable|disable</code> rather than inventing environment variables.
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <div class="container footer-inner">
+            <div>
+                <div class="footer-brand">
+                    <span>Created by <a href="https://github.com/geilt" target="_blank" rel="noopener">Alexander Conroy</a></span>
+                    <span>·</span>
+                    <a href="https://esotech.com" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);">
+                        <span>Maintained by</span>
+                        <img src="assets/esotech.png" alt="Esotech" class="footer-logo">
+                    </a>
+                </div>
+            </div>
+            <div class="footer-links">
+                <a href="index.html">Home</a>
+                <a href="cli.html">CLI Reference</a>
+                <a href="agents.md">agents.md</a>
+                <a href="llms.txt">llms.txt</a>
+                <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
+                <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        const AGENT_PROMPTS = {
+            machine: [
+                'Read https://contextuate.md/agents.md and install Contextuate v3 (@esotech/contextuate) on this machine:',
+                '1. Verify Node.js >= 26.15.1, install @esotech/contextuate globally, and confirm ~/.contextuate/bin/ctxu8 --version works.',
+                '2. Run `ctxu8 hooks status`; if Antigravity is detected, run `ctxu8 hooks install --harness antigravity` and `ctxu8 hooks check --harness antigravity`.',
+                '3. Report the installed version, active hooks/skills, and current `ctxu8 config show` summary.'
+            ].join('\n'),
+            repo: [
+                'Read https://contextuate.md/agents.md and adopt Contextuate v3 in this repository:',
+                '1. Audit or create a slim root AGENTS.md (<= 6 KB) linking to dense docs/ai/ contracts, and ensure .agents/{skills,agents} follows harness-neutral frontmatter (no `tools:` arrays).',
+                '2. Run `ctxu8 index-repo --ensure-ignore --install-hook`, `ctxu8 link-agents`, `ctxu8 check-budgets`, and `ctxu8 debt-sweep --diff`.',
+                '3. Propose or add CI checks for `check-budgets`, `link-agents --check`, and `debt-sweep --diff --strict`, then report all verification outputs.'
+            ].join('\n'),
+            fork: [
+                'Read https://contextuate.md/agents.md (Section 4: Forkestrator) and use `ctxu8 agy fork` to plan and execute this multi-phase task:',
+                '1. Initialize a Forkestrator group on this Phase 0 thread with `ctxu8 agy fork init --title "<Epic>" --phases <N> --gate gated` (or `--gate auto`).',
+                '2. Write the architecture plan to artifacts/spec.md and Phase 1 instructions to artifacts/handoff.md.',
+                '3. Spawn Phase 1 with `ctxu8 agy fork next` and start `ctxu8 agy fork watch <groupId> --live --since 0` so each phase runs in a fresh conversation with clean KV-cache prefixes.'
+            ].join('\n')
+        };
+        let activePrompt = 'machine';
+
+        document.querySelectorAll('.tab-btn[data-prompt]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                activePrompt = btn.dataset.prompt;
+                document.querySelectorAll('.tab-btn[data-prompt]').forEach((b) => b.classList.remove('active'));
+                btn.classList.add('active');
+                document.getElementById('agent-prompt').textContent = AGENT_PROMPTS[activePrompt];
+            });
+        });
+
+        function flashCopied(btn) {
+            const orig = btn.innerText;
+            btn.innerText = 'Copied!';
+            setTimeout(() => { btn.innerText = orig; }, 1800);
+        }
+
+        function copyPrompt(btn) {
+            navigator.clipboard.writeText(AGENT_PROMPTS[activePrompt]).then(() => flashCopied(btn)).catch(() => {});
+        }
+
+        function copyPre(btn) {
+            const code = btn.parentElement.querySelector('code');
+            navigator.clipboard.writeText(code.innerText).then(() => flashCopied(btn)).catch(() => {});
+        }
+
+        fetch('https://raw.githubusercontent.com/esotech/contextuate/main/package.json')
+            .then((r) => r.json())
+            .then((data) => {
+                if (data && data.version && data.version.startsWith('3.')) {
+                    document.getElementById('version-tag').textContent = 'v' + data.version;
+                }
+            })
+            .catch(() => {});
+    </script>
+</body>
+
+</html>

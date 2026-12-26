@@ -37,6 +37,7 @@
             <div class="nav-links">
                 <a href="index.html#how-it-works">How It Works</a>
                 <a href="index.html#capabilities">Capabilities</a>
+                <a href="for-agents.html" class="nav-keep">For Agents</a>
                 <a href="cli.html" class="active nav-keep">CLI Reference</a>
                 <a href="index.html#cache">Cache Curve</a>
                 <a href="index.html#harnesses">Harnesses</a>
@@ -50,7 +51,7 @@
         <div class="container">
             <div class="pill">
                 <span class="pill-dot"></span>
-                <span id="version-tag">v3.3.2</span>
+                <span id="version-tag">v3.5.0</span>
                 <span>· Node.js &ge; 26.15.1 · Zero Runtime Deps</span>
             </div>
             <h1>Contextuate CLI Reference</h1>
@@ -300,7 +301,7 @@ contextuate check-budgets --global ~/.gemini/GEMINI.md --global-skills ~/.gemini
                         <div class="cmd-block-label">How It Works</div>
                         <ul class="cmd-list">
                             <li>Installs pure zero-dependency Node.js ESM <code>session-guard.mjs</code> into <code>~/.gemini/config/hooks.json</code> under the named <code>"session-guard"</code> group (preserving sibling user hooks) with non-interactive <code>PATH</code> probing and Windows <code>cmd.exe</code>-safe quoting.</li>
-                            <li>Runs stepped tail-reads (<code>64 KB &rarr; 256 KB &rarr; 1 MB</code>, <code>&lt; 15 ms</code>) before model calls: defaults to zero-token inline UI nudges for stale-cache &amp; context ceilings (configurable to hard-stop in <code>config.json</code>), while enforcing hard-stops on <code>modelGuard</code>, <code>fanoutGuard</code>, and <code>tamperGuard</code>.</li>
+                            <li>Runs stepped tail-reads (<code>64 KB &rarr; 256 KB &rarr; 1 MB</code>, <code>&lt; 15 ms</code>) before model calls: defaults to zero-token inline UI nudges for stale-cache &amp; context ceilings (configurable to hard-stop in <code>config.json</code>), while enforcing hard-stops on <code>modelGuard</code>, <code>fanoutGuard</code>, <code>tamperGuard</code>, <code>forkGateGuard</code> (read-only Turn-1 Brief &amp; Wait), and <code>emptySessionGuard</code>.</li>
                             <li>Supports 1-shot resend, <code>!force</code> (<code>+100k</code> cooldown), <code>/compact</code> &amp; <code>/btw</code> bypass, and zero-subprocess reverse <code>!fork &lt;id&gt;</code> handoffs.</li>
                             <li>Copies all 4 bundled Antigravity skills into <code>~/.gemini/config/skills/&lt;id&gt;/</code> with a <code>.contextuate-managed.json</code> ownership marker, protecting unmanaged user-owned skills and re-syncing automatically on global CLI upgrades.</li>
                         </ul>
@@ -449,12 +450,13 @@ ctxu8 config set updates.intervalMinutes 60</code><button class="copy-btn" type=
 
                     <div class="subcmd-card">
                         <h3>3. Forkestrator (<code>agy fork</code>)</h3>
-                        <p>Deterministic multi-phase session chaining under <code>~/.contextuate/forkestrator/&lt;groupId&gt;/</code> (<code>manifest.json</code>, <code>spec.md</code>, <code>handoff.md</code>, <code>sessions/</code>) with <code>[P0/N]</code> / <code>[Pk/N]</code> titles that stay visible in narrow sidebars.</p>
+                        <p>Deterministic multi-phase session chaining under <code>~/.contextuate/forkestrator/&lt;groupId&gt;/</code> (<code>manifest.json</code>, <code>spec.md</code>, <code>handoff.md</code>, <code>sessions/</code>) with live Origin status titles (<code>[P0/N · ▶ P1]</code>) and read-only Turn-1 <code>gated</code> Brief &amp; Wait mode.</p>
                         <ul class="flag-list">
-                            <li><code>fork init</code> — Create group &amp; register Phase 0 (<code>--title</code>, <code>--phases</code>, <code>--gate auto|gated</code>, <code>--worktree</code>, <code>--branch</code>).</li>
-                            <li><code>fork next [groupId]</code> — Atomically update handoff + snapshot + spawn next phase (<code>--phase</code>, <code>--subtitle</code>, <code>--model</code>, <code>--thinking</code>, <code>--dry-run</code>).</li>
-                            <li><code>fork status</code> / <code>list</code> / <code>search &lt;q&gt;</code> — Inspect ledgers, commits, and saved artifacts (<code>--live</code>).</li>
-                            <li><code>fork close</code> / <code>prune</code> — Complete a group (<code>--stamp [mode]</code>, <code>--archive</code>) or prune old folders (<code>--older-than &lt;Nd&gt;</code>, <code>--dry-run</code>).</li>
+                            <li><code>fork init</code> / <code>next</code> — Create group &amp; Phase 0, or atomically snapshot handoff &amp; spawn next phase (<code>--gate auto|gated</code>, <code>--worktree</code>, <code>--verify</code>, <code>--summary</code>, <code>--discoveries</code>).</li>
+                            <li><code>fork watch [groupId]</code> — 0-token Control Center poller (<code>--live</code>, <code>--since &lt;cursor&gt;</code>, <code>--interval</code>, <code>--timeout</code>, <code>--once</code>).</li>
+                            <li><code>fork expand</code> / <code>steer</code> / <code>report</code> — Bounded non-recursive sub-phase expansion (<code>--add &lt;N&gt;</code>), phase-targeted steering (<code>--phase N|next|all</code>), and blocker reporting.</li>
+                            <li><code>fork pause [--hard]</code> / <code>resume</code> / <code>abort</code> / <code>gate &lt;auto|gated&gt;</code> — Live execution controls enforced by <code>session-guard</code>.</li>
+                            <li><code>fork status</code> / <code>list</code> / <code>search</code> / <code>close</code> / <code>prune</code> — Inspect ledgers, complete with <code>--stamp --archive</code>, or prune old groups.</li>
                         </ul>
                     </div>
                 </div>
@@ -470,9 +472,12 @@ ctxu8 agy conversation projects
 ctxu8 agy conversation find "release prep" --json
 ctxu8 agy conversation create --title "Audit API" --model neon --thinking medium --prompt "..."
 
-# Forkestrator multi-phase chaining ([P0/N], [P1/N], ...)
+# Forkestrator multi-phase chaining ([P0/N · ▶ P1], [P1/N], ...)
 ctxu8 agy fork init --title "Auth Migration" --phases 3 --gate auto
 ctxu8 agy fork next --subtitle "Implement middleware" --summary "Schema &amp; tests landed"
+ctxu8 agy fork watch &lt;groupId&gt; --live --since 0
+ctxu8 agy fork steer &lt;groupId&gt; --phase next --note "Preserve backwards-compatible fallback"
+ctxu8 agy fork expand &lt;groupId&gt; --add 1 --reason "Split integration cutover"
 ctxu8 agy fork status --live</code><button class="copy-btn" type="button" onclick="copyPre(this)">Copy</button></pre>
             </div>
         </section>
@@ -492,9 +497,11 @@ ctxu8 agy fork status --live</code><button class="copy-btn" type="button" onclic
             </div>
             <div class="footer-links">
                 <a href="index.html">Home</a>
+                <a href="for-agents.html">For Agents</a>
+                <a href="agents.md">agents.md</a>
+                <a href="llms.txt">llms.txt</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/standard" target="_blank" rel="noopener">Standards</a>
                 <a href="https://github.com/esotech/contextuate/tree/main/harnesses" target="_blank" rel="noopener">Harnesses</a>
-                <a href="https://github.com/esotech/contextuate/tree/main/skills/multi-harness-authoring" target="_blank" rel="noopener">Authoring Skill</a>
                 <a href="https://github.com/esotech/contextuate/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
                 <a href="https://github.com/esotech/contextuate/tree/v2.1.2" target="_blank" rel="noopener">Legacy v2</a>
             </div>
